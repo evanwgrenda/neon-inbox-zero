@@ -31,6 +31,7 @@ body {
   margin: 0;
   padding: 0;
   width: 100%;
+  max-width: 100%;
   height: 100%;
   background: var(--bg-void);
   color: var(--text-primary);
@@ -39,14 +40,17 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  overflow-x: hidden;
 }
 
 .app-shell {
   display: flex;
   flex-direction: column;
   width: 100%;
+  max-width: 100%;
   height: 100%;
   min-width: 0;
+  overflow-x: hidden;
   background: var(--bg-void);
 }
 
@@ -56,6 +60,9 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 10px 12px 8px;
   border-bottom: 1px solid var(--border-wire);
   background: var(--bg-void);
@@ -66,7 +73,9 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand-icon {
@@ -81,6 +90,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -91,6 +101,7 @@ body {
   color: var(--neon-core);
   text-shadow: 0 0 10px rgba(255, 122, 26, 0.45);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .status-pill {
@@ -104,7 +115,8 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 170px;
+  min-width: 0;
+  max-width: 165px;
 }
 
 .icon-btn {
@@ -144,16 +156,14 @@ body {
   display: flex;
   align-items: stretch;
   gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 6px 10px;
   background: var(--surface-wire);
   border-bottom: 1px solid var(--border-wire);
   flex-shrink: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.tab-rail::-webkit-scrollbar {
-  display: none;
+  overflow-x: hidden;
 }
 
 .tab-btn {
@@ -164,17 +174,23 @@ body {
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
-  padding: 6px 8px;
+  padding: 6px 7px;
   border-radius: 7px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   white-space: nowrap;
   transition: color 140ms ease, background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.tab-btn > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tab-btn:hover {
@@ -196,13 +212,14 @@ body {
 
 .tab-badge {
   font-family: var(--font-code);
-  font-size: 10px;
+  font-size: 9.5px;
   line-height: 1;
   padding: 2px 5px;
   border-radius: 999px;
   background: var(--surface-raised);
   color: var(--text-muted);
   border: 1px solid var(--border-wire);
+  flex-shrink: 0;
 }
 
 .tab-badge.amber {
@@ -262,6 +279,9 @@ body {
 /* Main Scroll Body */
 .pane-body {
   flex: 1;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -272,6 +292,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .tab-panel[hidden] {
@@ -284,7 +307,17 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.section-intro > div,
+.todos-header > div {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .section-title {
@@ -316,12 +349,18 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .field-block {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .field-label {
@@ -335,10 +374,13 @@ body {
   margin: 0;
   font-size: 11px;
   color: var(--text-muted);
+  overflow-wrap: break-word;
 }
 
 .text-input {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-wire);
@@ -364,11 +406,17 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .policy-card {
   position: relative;
   display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   cursor: pointer;
 }
 
@@ -383,6 +431,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--surface-wire);
@@ -438,6 +489,9 @@ body {
 .toggle-list {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--border-wire);
   border-radius: 8px;
   background: var(--surface-wire);
@@ -450,6 +504,9 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   cursor: pointer;
   border-bottom: 1px solid var(--border-wire);
@@ -471,6 +528,9 @@ body {
 }
 
 .toggle-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
   font-size: 12.5px;
   color: var(--text-primary);
 }
@@ -519,10 +579,15 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .seg-option {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
   cursor: pointer;
 }
 
@@ -538,6 +603,9 @@ body {
   align-items: center;
   justify-content: center;
   text-align: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 7px 8px;
   border-radius: 8px;
   border: 1px solid var(--border-wire);
@@ -562,12 +630,17 @@ body {
 
 /* Buttons */
 .cta-bar {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding-top: 2px;
 }
 
 .btn-primary {
   appearance: none;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 10px 14px;
   border-radius: 9px;
   border: 1px solid var(--neon-amber);
@@ -688,6 +761,9 @@ body {
 }
 
 .unsub-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 10px 11px;
   border-radius: 9px;
   background: var(--surface-wire);
@@ -758,6 +834,7 @@ body {
   border-radius: 6px;
   padding: 4px 7px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .opened-cue {
@@ -913,6 +990,9 @@ body {
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 9px 10px;
   border-radius: 9px;
   background: var(--surface-wire);
@@ -1042,14 +1122,31 @@ body {
   transform: translateY(0);
 }
 
-@media (max-width: 360px) {
-  .pane-body {
-    padding: 10px;
+@media (max-width: 390px) {
+  .tab-rail {
+    padding: 6px 8px;
+    gap: 3px;
   }
 
   .tab-btn {
-    font-size: 11px;
-    padding: 5px 6px;
+    font-size: 10.5px;
+    padding: 5px 5px;
+    gap: 3px;
+  }
+
+  .tab-badge {
+    font-size: 9px;
+    padding: 1.5px 4px;
+  }
+}
+
+@media (max-width: 360px) {
+  .pane-header {
+    padding: 9px 10px 8px;
+  }
+
+  .pane-body {
+    padding: 10px;
   }
 
   .segmented-two {
