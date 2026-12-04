@@ -1,0 +1,17 @@
+{
+  "name": "neon-inbox-zero",
+  "displayName": "Neon Inbox Zero",
+  "version": "0.1.0",
+  "description": "Right-hand Antigravity side-pane plugin that learns your inbox rules once, auto-unsubscribes from sales emails, queues remaining manual unsubscribes into one-click buttons, and outputs a prioritized To-Do list.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Inbox Zero side pane to set up my one-time preferences and scan my Gmail",
+    "Unsubscribe from everything trying to sell me something and build my Inbox Zero To-Do list",
+    "Show my remaining manual unsubscribe buttons and prioritized To-Dos in the Inbox Zero pane"
+  ],
+  "author": {
+    "name": "Evan Grenda",
+    "url": "https://grenda.ai"
+  },
+  "repository": "https://github.com/evanwgrenda/neon-inbox-zero"
+}

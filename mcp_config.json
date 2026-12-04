@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "inbox-zero": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/mcp-server.mjs", "--data_dir=${PLUGIN_DATA}"]
+    }
+  }
+}

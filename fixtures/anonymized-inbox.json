@@ -1,0 +1,119 @@
+[
+  {
+    "id": "msg_001",
+    "threadId": "thr_001",
+    "from": "Deals Team <offers@megagear-shop.example>",
+    "subject": "40% OFF Flash Sale — Ends Tonight!",
+    "date": "2026-12-03T18:10:00Z",
+    "labels": ["INBOX", "CATEGORY_PROMOTIONS"],
+    "headers": {
+      "List-Unsubscribe": "<mailto:unsub@megagear-shop.example?subject=unsubscribe>, <https://megagear-shop.example/u/oneclick?t=abc123>",
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      "Precedence": "bulk"
+    },
+    "snippet": "Upgrade your desk setup today with code FLASH40 before midnight.",
+    "expected": {
+      "category": "sales_promo",
+      "unsubscribeMethod": "rfc8058",
+      "todo": false
+    }
+  },
+  {
+    "id": "msg_002",
+    "threadId": "thr_002",
+    "from": "Growth Club <marketing@cloudscale-saas.example>",
+    "subject": "Unlock 10x pipeline with our enterprise plan",
+    "date": "2026-12-03T16:45:00Z",
+    "labels": ["INBOX", "CATEGORY_PROMOTIONS"],
+    "headers": {
+      "List-Unsubscribe": "<https://cloudscale-saas.example/preferences?user=42>"
+    },
+    "snippet": "Book a 15-min demo to see why teams switch to CloudScale.",
+    "expected": {
+      "category": "sales_promo",
+      "unsubscribeMethod": "web_form",
+      "todo": false
+    }
+  },
+  {
+    "id": "msg_003",
+    "threadId": "thr_003",
+    "from": "Alex Rivera <alex@outbound-ai.example>",
+    "subject": "Quick question about your Q1 roadmap",
+    "date": "2026-12-03T14:22:00Z",
+    "labels": ["INBOX", "CATEGORY_PERSONAL"],
+    "headers": {},
+    "snippet": "Hey — bumping this to the top of your inbox. Worth a quick 15-minute chat next Tuesday about cutting SDR costs 60%?",
+    "expected": {
+      "category": "cold_sales",
+      "unsubscribeMethod": "none",
+      "todo": false
+    }
+  },
+  {
+    "id": "msg_004",
+    "threadId": "thr_004",
+    "from": "Stripe Receipts <receipts@stripe.example>",
+    "subject": "Your receipt from Cloud Host Inc. (#1049-2811)",
+    "date": "2026-12-03T12:00:00Z",
+    "labels": ["INBOX", "CATEGORY_UPDATES"],
+    "headers": {
+      "Auto-Submitted": "auto-generated"
+    },
+    "snippet": "Amount paid: $29.00. No action needed.",
+    "expected": {
+      "category": "fyi_automated",
+      "unsubscribeMethod": "protected_keep",
+      "todo": false
+    }
+  },
+  {
+    "id": "msg_005",
+    "threadId": "thr_005",
+    "from": "Jordan Lee <jordan@partner-studio.example>",
+    "subject": "Need your sign-off on Friday demo deck by 3pm",
+    "date": "2026-12-04T09:15:00Z",
+    "labels": ["INBOX", "CATEGORY_PERSONAL"],
+    "headers": {},
+    "snippet": "Can you review slide 4 and confirm the launch timing before 3pm PT today?",
+    "expected": {
+      "category": "actionable_todo",
+      "unsubscribeMethod": "never",
+      "todo": true,
+      "priority": "P0"
+    }
+  },
+  {
+    "id": "msg_006",
+    "threadId": "thr_006",
+    "from": "VIP Family <mom@grenda.ai>",
+    "subject": "Holiday flights booked — check itinerary",
+    "date": "2026-12-04T08:05:00Z",
+    "labels": ["INBOX", "CATEGORY_PERSONAL"],
+    "headers": {},
+    "snippet": "Attached the confirmation code for Dec 22. Let me know if pickup at 6pm works.",
+    "expected": {
+      "category": "actionable_todo",
+      "unsubscribeMethod": "vip_protected",
+      "todo": true,
+      "priority": "P1"
+    }
+  },
+  {
+    "id": "msg_007",
+    "threadId": "thr_007",
+    "from": "Legacy Newsletter <digest@oldschool-retail.example>",
+    "subject": "Weekly VIP Member Deals",
+    "date": "2026-12-02T11:30:00Z",
+    "labels": ["INBOX", "CATEGORY_PROMOTIONS"],
+    "headers": {
+      "List-Unsubscribe": "<mailto:optout@oldschool-retail.example?subject=Unsubscribe>"
+    },
+    "snippet": "Shop seasonal markdowns inside.",
+    "expected": {
+      "category": "sales_promo",
+      "unsubscribeMethod": "mailto",
+      "todo": false
+    }
+  }
+]
