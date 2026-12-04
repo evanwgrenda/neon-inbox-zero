@@ -1188,6 +1188,7 @@ app.onhostcontextchanged = (ctx) => {
 
 async function init(): Promise<void> {
   hydrateSetupForm();
+  setActiveTab(model.activeTab, false);
   renderAll();
 
   try {

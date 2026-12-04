@@ -61,8 +61,8 @@ const ManualQueueItemSchema = z
     sampleSubject: z.string().optional(),
     messageCount: z.number().int().nonnegative().optional(),
     threadCount: z.number().int().nonnegative().optional(),
-    url: SafeUrlString.optional(),
-    unsubscribeUrl: SafeUrlString.optional(),
+    url: SafeUrlString.nullable().optional(),
+    unsubscribeUrl: SafeUrlString.nullable().optional(),
     method: z.string().optional(),
     failureReason: z.string().optional(),
     reason: z.string().optional(),
@@ -84,7 +84,8 @@ const TodoItemSchema = z
     priority: z.string().optional(),
     bucket: z.string().optional(),
     due: z.string().optional(),
-    url: SafeUrlString.optional(),
+    url: SafeUrlString.nullable().optional(),
+    threadUrl: SafeUrlString.nullable().optional(),
     status: z.enum(VALID_TODO_STATUSES).optional(),
   })
   .passthrough();
