@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Neon Inbox Zero</title>
+    <style>/* __INLINE_CSS__ */</style>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="pane-header">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="3" stroke="currentColor" stroke-width="1.75" />
+            <path d="M3.5 7L12 13.2L20.5 7" stroke="#FFF3D6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <div class="brand-text">
+            <span class="brand-title">INBOX ZERO</span>
+            <span id="status-pill" class="status-pill">Ready</span>
+          </div>
+        </div>
+        <button id="btn-refresh" class="icon-btn" type="button" title="Refresh state from disk" aria-label="Refresh state">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+            <path d="M13.5 2.5v2.75h-2.75" />
+          </svg>
+        </button>
+      </header>
+
+      <nav class="tab-rail" role="tablist" aria-label="Inbox Zero Sections">
+        <button
+          id="tab-setup"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-setup"
+          data-tab="setup"
+        >
+          <span>Setup</span>
+          <span id="setup-check" class="tab-badge check" hidden>✓</span>
+        </button>
+        <button
+          id="tab-unsubscribes"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-unsubscribes"
+          data-tab="unsubscribes"
+        >
+          <span>Manual Unsubscribes</span>
+          <span id="unsub-count" class="tab-badge amber">0</span>
+        </button>
+        <button
+          id="tab-todos"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-todos"
+          data-tab="todos"
+        >
+          <span>To-Dos</span>
+          <span id="todo-count" class="tab-badge">0</span>
+        </button>
+      </nav>
+
+      <div id="banner" class="banner" role="status" hidden>
+        <span id="banner-text" class="banner-text"></span>
+        <button id="btn-banner-close" class="banner-close" type="button" aria-label="Dismiss">✕</button>
+      </div>
+
+      <main class="pane-body">
+        <!-- TAB 1: SETUP (ANSWER ONCE) -->
+        <section id="panel-setup" class="tab-panel" role="tabpanel" aria-labelledby="tab-setup" hidden>
+          <div class="section-intro">
+            <div>
+              <h1 class="section-title">Answer Once</h1>
+              <p class="section-sub">Saved to disk. Never asks twice.</p>
+            </div>
+            <span id="setup-save-badge" class="saved-pill" hidden>Saved ✓</span>
+          </div>
+
+          <form id="setup-form" class="setup-form" novalidate>
+            <div class="field-block">
+              <label class="field-label" for="input-email">Inbox Email Address</label>
+              <input
+                id="input-email"
+                class="text-input"
+                type="email"
+                placeholder="you@gmail.com"
+                autocomplete="email"
+              />
+            </div>
+
+            <div class="field-block">
+              <span class="field-label">Unsubscribe Policy</span>
+              <div class="policy-grid" role="radiogroup" aria-label="Unsubscribe Policy">
+                <label class="policy-card">
+                  <input type="radio" name="aggressiveness" value="ruthless" />
+                  <span class="policy-card-body">
+                    <span class="policy-name">Ruthless</span>
+                    <span class="policy-desc">Auto-unsub from anything selling to me</span>
+                  </span>
+                </label>
+                <label class="policy-card">
+                  <input type="radio" name="aggressiveness" value="balanced" />
+                  <span class="policy-card-body">
+                    <span class="policy-name">Balanced</span>
+                    <span class="policy-desc">Auto-unsub promos &amp; cold sales; ask on newsletters</span>
+                  </span>
+                </label>
+                <label class="policy-card">
+                  <input type="radio" name="aggressiveness" value="review_first" />
+                  <span class="policy-card-body">
+                    <span class="policy-name">Review First</span>
+                    <span class="policy-desc">Queue every sender for manual review</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <label class="field-label" for="input-vips">VIP People &amp; Domains (Never Touch)</label>
+              <input
+                id="input-vips"
+                class="text-input"
+                type="text"
+                placeholder="mom@grenda.ai, partner-studio.com"
+              />
+              <p class="field-hint">Comma-separated emails or domains protected from unsubscribes.</p>
+              <div id="whitelist-chips" class="chip-row" hidden></div>
+            </div>
+
+            <div class="field-block">
+              <span class="field-label">Always Keep Protected</span>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <input type="checkbox" name="keepCategories" value="receipts" />
+                  <span class="toggle-text">Receipts &amp; Invoices</span>
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" name="keepCategories" value="travel" />
+                  <span class="toggle-text">Travel &amp; Flights</span>
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" name="keepCategories" value="banking" />
+                  <span class="toggle-text">Banking &amp; Tax</span>
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" name="keepCategories" value="security" />
+                  <span class="toggle-text">Security / 2FA</span>
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" name="keepCategories" value="personal_newsletters" />
+                  <span class="toggle-text">Personal Newsletters</span>
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <span class="field-label">After-Triage Behavior</span>
+              <div class="segmented-two" role="radiogroup" aria-label="After-Triage Behavior">
+                <label class="seg-option">
+                  <input type="radio" name="archiveBehavior" value="archive_after_confirm" />
+                  <span>Archive after confirm</span>
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="archiveBehavior" value="label_only" />
+                  <span>Label only</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="cta-bar">
+              <button id="btn-save-scan" class="btn-primary" type="submit">
+                Save Preferences &amp; Scan Inbox
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- TAB 2: MANUAL UNSUBSCRIBES -->
+        <section id="panel-unsubscribes" class="tab-panel" role="tabpanel" aria-labelledby="tab-unsubscribes" hidden>
+          <div class="progress-card">
+            <div class="progress-top">
+              <span class="progress-title">Click-Through Queue</span>
+              <span id="unsub-progress-label" class="progress-stat">0 of 0 cleared</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="unsub-progressbar">
+              <div id="unsub-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="unsub-auto-summary" class="progress-sub" hidden></div>
+          </div>
+
+          <div id="unsub-list" class="card-stack"></div>
+
+          <div id="unsub-empty" class="empty-card" hidden>
+            <div class="empty-glow" aria-hidden="true">✦</div>
+            <h2 id="unsub-empty-title" class="empty-title">Queue is clear</h2>
+            <p id="unsub-empty-desc" class="empty-desc">
+              Senders that cannot be auto-unsubscribed will appear here for one-click removal.
+            </p>
+          </div>
+
+          <details id="unsub-cleared-section" class="cleared-details" hidden>
+            <summary id="unsub-cleared-summary" class="cleared-summary">Cleared senders (0)</summary>
+            <div id="unsub-cleared-list" class="cleared-list"></div>
+          </details>
+        </section>
+
+        <!-- TAB 3: TO-DOS -->
+        <section id="panel-todos" class="tab-panel" role="tabpanel" aria-labelledby="tab-todos" hidden>
+          <div class="todos-header">
+            <div>
+              <h1 class="section-title">Prioritized To-Dos</h1>
+              <p id="todos-subtitle" class="section-sub">Actionable threads from your scan</p>
+            </div>
+            <button id="btn-export-todos" class="btn-outline" type="button">
+              Export TODOS.md
+            </button>
+          </div>
+
+          <div id="todos-groups" class="todos-groups"></div>
+
+          <div id="todos-empty" class="empty-card" hidden>
+            <div class="empty-glow" aria-hidden="true">✦</div>
+            <h2 class="empty-title">No action items</h2>
+            <p class="empty-desc">Run an inbox scan to extract P0, P1, and P2 To-Dos from human threads.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>/* __INLINE_JS__ */</script>
+  </body>
+</html>
