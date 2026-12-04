@@ -167,6 +167,11 @@ export function renderTodosMarkdown(state = {}, profile = {}) {
   );
   lines.push('');
 
+  if (data.todos.length === 0) {
+    lines.push('_No To-Do items recorded yet._');
+    lines.push('');
+  }
+
   for (const bucket of BUCKETS) {
     lines.push(`## ${bucket}`);
     lines.push('');
@@ -182,7 +187,7 @@ export function renderTodosMarkdown(state = {}, profile = {}) {
       const subject = escapeMarkdownText(item.subject);
       const action = escapeMarkdownText(item.action);
       const from = escapeMarkdownText(item.from);
-      const parts = [`- [${check}] **${subject}**${snoozeTag}`];
+      const parts = [`- [${check}] ${subject}${snoozeTag}`];
       if (action) parts.push(`— ${action}`);
       if (from) parts.push(`_(from ${from})_`);
       if (item.threadUrl) parts.push(`[Open thread](${item.threadUrl})`);

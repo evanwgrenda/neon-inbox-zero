@@ -516,9 +516,9 @@ test('renderTodosMarkdown formats P0/P1/P2 buckets and unsubscribe summary clean
     { emailAddress: 'evan@grenda.ai', aggressiveness: 'ruthless' }
   );
 
-  assert.match(md, /## P0 Today[\s\S]*- \[ \] \*\*Sign off on Friday deck\*\*/);
-  assert.match(md, /## P1 This Week[\s\S]*- \[x\] \*\*Confirm Dec 22 pickup\*\*/);
-  assert.match(md, /## P2 Waiting[\s\S]*- \[ \] \*\*Check vendor quote\*\* \*\(snoozed\)\*/);
+  assert.match(md, /## P0 Today[\s\S]*- \[ \] Sign off on Friday deck/);
+  assert.match(md, /## P1 This Week[\s\S]*- \[x\] Confirm Dec 22 pickup/);
+  assert.match(md, /## P2 Waiting[\s\S]*- \[ \] Check vendor quote \*\(snoozed\)\*/);
   assert.doesNotMatch(md, /javascript:alert/);
   assert.match(md, /Auto-unsubscribed \(RFC 8058\):\*\* 1/);
   assert.match(md, /Pending manual unsubscribes:\*\* 1/);
