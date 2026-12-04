@@ -18,6 +18,7 @@ Use this skill whenever the user wants to get their Gmail inbox to zero, unsubsc
    - If `profile.completedAt` is missing, let the user complete the one-time onboarding questionnaire in the side pane (`Setup` tab) and click **Save Preferences & Scan Inbox**.
 2. **Read-Only Inbox Triage (Zero Live Mutations First):**
    - Read inbox threads using the user's connected Gmail plugin/account while enforcing `profile.vipSenders`, `profile.vipDomains`, `profile.whitelistDomains`, and `profile.keepCategories`.
+   - **Gmail Rate-Limit Pacing:** Keep each `gmail readonly read ... --json` call to **`--max 45`** (never `--max 100+` back-to-back) to stay safely under Gmail's `totalQueryCostPerMinutePerUser` (6,000 units/min) quota.
    - Classify each sender/thread into `sales_promo`, `cold_sales`, `fyi_automated`, `actionable_todo`, or `needs_review`.
    - Inspect `List-Unsubscribe` and `List-Unsubscribe-Post` headers to classify unsubscribe eligibility (`rfc8058`, `mailto`, `web_form`, or `none`).
 3. **Approval-Gated Unsubscribe & Sync to Side Pane:**
