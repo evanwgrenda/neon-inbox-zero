@@ -136,6 +136,10 @@ export function getHeaderCaseInsensitive(headers, targetName) {
   return "";
 }
 
+const URI_VERDICT_CACHE_STRICT = new Map();
+const URI_VERDICT_CACHE_ALLOW_HTTP = new Map();
+const MAX_URI_CACHE_SIZE = 4096;
+
 /**
  * Validates a single candidate URI extracted from List-Unsubscribe.
  * @param {string} rawCandidate
@@ -147,52 +151,68 @@ function classifyCandidateUri(rawCandidate, options) {
     return { valid: false, reason: "malformed_or_whitespace", url: candidate };
   }
 
+  const allowUnsafeHttp = options.allowUnsafeHttp === true;
+  const cache = allowUnsafeHttp ? URI_VERDICT_CACHE_ALLOW_HTTP : URI_VERDICT_CACHE_STRICT;
+  const cached = cache.get(candidate);
+  if (cached !== undefined) return cached;
+
+  let verdict;
   let parsed;
   try {
     parsed = new URL(candidate);
   } catch {
-    return { valid: false, reason: "malformed_url", url: candidate };
+    verdict = { valid: false, reason: "malformed_url", url: candidate };
+    if (cache.size < MAX_URI_CACHE_SIZE) cache.set(candidate, verdict);
+    return verdict;
   }
 
   const protocol = parsed.protocol.toLowerCase();
 
   if (protocol === "https:") {
     if (!parsed.hostname || CONTROL_OR_SPACE_RE.test(parsed.hostname)) {
-      return { valid: false, reason: "missing_hostname", url: candidate };
+      verdict = { valid: false, reason: "missing_hostname", url: candidate };
+    } else {
+      verdict = { valid: true, kind: "https", url: candidate };
     }
-    return { valid: true, kind: "https", url: candidate };
-  }
-
-  if (protocol === "http:") {
-    if (options.allowUnsafeHttp === true && parsed.hostname) {
-      return { valid: true, kind: "http_unsafe", url: candidate };
+  } else if (protocol === "http:") {
+    if (allowUnsafeHttp && parsed.hostname) {
+      verdict = { valid: true, kind: "http_unsafe", url: candidate };
+    } else {
+      verdict = { valid: false, unsafe: true, reason: "insecure_http", url: candidate };
     }
-    return { valid: false, unsafe: true, reason: "insecure_http", url: candidate };
-  }
-
-  if (protocol === "mailto:") {
+  } else if (protocol === "mailto:") {
     let recipient = "";
     try {
       recipient = decodeURIComponent(parsed.pathname || "").trim();
     } catch {
-      return { valid: false, reason: "malformed_mailto", url: candidate };
+      verdict = { valid: false, reason: "malformed_mailto", url: candidate };
     }
-    if (!recipient) {
-      return { valid: false, reason: "empty_mailto_recipient", url: candidate };
+    if (!verdict) {
+      if (!recipient) {
+        verdict = { valid: false, reason: "empty_mailto_recipient", url: candidate };
+      } else {
+        const recipients = recipient.split(",").map((addr) => addr.trim()).filter(Boolean);
+        if (recipients.length === 0 || !recipients.every((addr) => EMAIL_RE.test(addr))) {
+          verdict = { valid: false, reason: "invalid_mailto_recipient", url: candidate };
+        } else {
+          verdict = { valid: true, kind: "mailto", url: candidate };
+        }
+      }
     }
-    const recipients = recipient.split(",").map((addr) => addr.trim()).filter(Boolean);
-    if (recipients.length === 0 || !recipients.every((addr) => EMAIL_RE.test(addr))) {
-      return { valid: false, reason: "invalid_mailto_recipient", url: candidate };
-    }
-    return { valid: true, kind: "mailto", url: candidate };
+  } else {
+    verdict = {
+      valid: false,
+      unsafe: true,
+      reason: `disallowed_scheme:${protocol}`,
+      url: candidate,
+    };
   }
 
-  return {
-    valid: false,
-    unsafe: true,
-    reason: `disallowed_scheme:${protocol}`,
-    url: candidate,
-  };
+  if (cache.size >= MAX_URI_CACHE_SIZE) {
+    cache.clear();
+  }
+  cache.set(candidate, verdict);
+  return verdict;
 }
 
 /**

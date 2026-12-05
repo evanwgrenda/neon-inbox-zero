@@ -71,25 +71,37 @@ const BANKING_RE =
 const FYI_COPY_RE =
   /\b(receipt|invoice|amount paid|order confirmation|has shipped|out for delivery|delivered|tracking number|statement ready|build (?:passed|succeeded|failed)|deployment complete|automated report|weekly summary|no action (?:needed|required)|for your records)\b/i;
 
+const SENDER_INFO_CACHE = new Map();
+const MAX_SENDER_CACHE_SIZE = 4096;
+const EMPTY_SENDER = Object.freeze({ raw: "", displayName: "", email: "", localPart: "", domain: "" });
+
 /**
  * Extracts normalized display name, email, local-part, and domain from a From header string.
  * @param {string} fromRaw
  * @returns {{ raw: string, displayName: string, email: string, localPart: string, domain: string }}
  */
 export function extractSenderInfo(fromRaw) {
-  const raw = typeof fromRaw === "string" ? fromRaw.trim() : "";
-  if (!raw) {
-    return { raw: "", displayName: "", email: "", localPart: "", domain: "" };
-  }
+  if (typeof fromRaw !== "string") return EMPTY_SENDER;
+  const raw = fromRaw.trim();
+  if (!raw) return EMPTY_SENDER;
+
+  const cached = SENDER_INFO_CACHE.get(raw);
+  if (cached !== undefined) return cached;
 
   let displayName = "";
   let email = "";
 
-  const angleMatch = raw.match(/^(.*?)<([^<>@\s]+@[^<>@\s]+)>/);
-  if (angleMatch) {
-    displayName = angleMatch[1].replace(/^["'\s]+|["'\s]+$/g, "").trim();
-    email = angleMatch[2].trim().toLowerCase();
-  } else {
+  const ltIdx = raw.indexOf("<");
+  const gtIdx = ltIdx !== -1 ? raw.indexOf(">", ltIdx + 1) : -1;
+  if (ltIdx !== -1 && gtIdx > ltIdx + 2) {
+    const inside = raw.slice(ltIdx + 1, gtIdx).trim();
+    if (inside.indexOf("@") > 0 && !/\s/.test(inside)) {
+      email = inside.toLowerCase();
+      displayName = raw.slice(0, ltIdx).replace(/^["'\s]+|["'\s]+$/g, "").trim();
+    }
+  }
+
+  if (!email) {
     const bareMatch = raw.match(/([^\s<>@,;:"']+@[^\s<>@,;:"']+)/);
     if (bareMatch) {
       email = bareMatch[1].trim().toLowerCase();
@@ -101,7 +113,12 @@ export function extractSenderInfo(fromRaw) {
   const localPart = atIdx > 0 ? email.slice(0, atIdx) : "";
   const domain = atIdx > 0 ? email.slice(atIdx + 1) : "";
 
-  return { raw, displayName, email, localPart, domain };
+  const result = { raw, displayName, email, localPart, domain };
+  if (SENDER_INFO_CACHE.size >= MAX_SENDER_CACHE_SIZE) {
+    SENDER_INFO_CACHE.clear();
+  }
+  SENDER_INFO_CACHE.set(raw, result);
+  return result;
 }
 
 function normalizeDomain(d) {
@@ -204,19 +221,34 @@ function derivePriority(combinedText, isVip) {
   return "P2";
 }
 
-function deriveNextAction(subject, bodyText) {
-  const cleanSnippet = bodyText.replace(/\s+/g, " ").trim();
-  const sentences = cleanSnippet.split(/(?<=[.!?])\s+/).filter(Boolean);
+const GREETING_PREFIX_RE = /^(?:hi|hey|hello)[^,]*,\s*/i;
+const POLITE_PREFIX_RE = /^(?:can you|could you|would you|please)\s+/i;
+const TRAILING_PUNCT_RE = /[?.!]+$/;
+const MULTI_WS_RE = /\s+/g;
 
-  for (const s of sentences) {
-    if (DIRECT_REQUEST_RE.test(s) || hasDirectQuestion(s)) {
-      const trimmed = s
-        .replace(/^(?:hi|hey|hello)[^,]*,\s*/i, "")
-        .replace(/^(?:can you|could you|would you|please)\s+/i, "")
-        .replace(/[?.!]+$/, "")
-        .trim();
-      if (trimmed.length >= 8) {
-        return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+function deriveNextAction(subject, bodyText) {
+  const cleanSnippet = bodyText.indexOf("\n") !== -1 || bodyText.indexOf("  ") !== -1
+    ? bodyText.replace(MULTI_WS_RE, " ").trim()
+    : bodyText.trim();
+
+  const len = cleanSnippet.length;
+  let start = 0;
+  for (let i = 0; i <= len; i += 1) {
+    const isEnd = i === len;
+    const ch = isEnd ? "" : cleanSnippet[i];
+    if (isEnd || ((ch === "." || ch === "!" || ch === "?") && (i + 1 === len || cleanSnippet[i + 1] === " "))) {
+      const s = cleanSnippet.slice(start, isEnd ? len : i + 1).trim();
+      start = i + 1;
+      if (!s) continue;
+      if (DIRECT_REQUEST_RE.test(s) || hasDirectQuestion(s)) {
+        const trimmed = s
+          .replace(GREETING_PREFIX_RE, "")
+          .replace(POLITE_PREFIX_RE, "")
+          .replace(TRAILING_PUNCT_RE, "")
+          .trim();
+        if (trimmed.length >= 8) {
+          return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+        }
       }
     }
   }
