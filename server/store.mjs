@@ -117,16 +117,18 @@ function dedupeStrings(values, { lowercase = false } = {}) {
   return out;
 }
 
+let writeSeq = 0;
+
 /**
- * Atomically write JSON via a temp file in the target directory followed by rename.
+ * Atomically write content via a temp file in the target directory followed by rename.
  */
-export async function atomicWriteFile(filePath, content) {
+export async function atomicWriteFile(filePath, content, { skipMkdir = false } = {}) {
   const dir = path.dirname(filePath);
-  await fs.promises.mkdir(dir, { recursive: true });
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(filePath)}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}`,
-  );
+  if (!skipMkdir) {
+    await fs.promises.mkdir(dir, { recursive: true });
+  }
+  writeSeq += 1;
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${writeSeq}`);
   try {
     await fs.promises.writeFile(tmpPath, content, 'utf8');
     await fs.promises.rename(tmpPath, filePath);
@@ -136,8 +138,8 @@ export async function atomicWriteFile(filePath, content) {
   }
 }
 
-export async function atomicWriteJson(filePath, data) {
-  await atomicWriteFile(filePath, `${JSON.stringify(data, null, 2)}\n`);
+export async function atomicWriteJson(filePath, data, opts) {
+  await atomicWriteFile(filePath, `${JSON.stringify(data)}\n`, opts);
 }
 
 function computeStats(state, baseStats = {}) {
@@ -221,36 +223,87 @@ export function createStore(dataDir) {
   const exportsDir = path.join(resolvedDir, 'exports');
 
   let writeChain = Promise.resolve();
+  let dirEnsured = false;
+  let cachedProfile = null;
+  let cachedProfileStamp = null;
+  let cachedState = null;
+  let cachedStateStamp = null;
+  let manualIdxById = new Map();
+  let todoIdxById = new Map();
+
+  function rebuildIndexes(state) {
+    manualIdxById = new Map();
+    const mq = state.manualUnsubscribeQueue;
+    for (let i = 0; i < mq.length; i += 1) {
+      const id = mq[i]?.id;
+      if (id) manualIdxById.set(id, i);
+    }
+    todoIdxById = new Map();
+    const td = state.todos;
+    for (let i = 0; i < td.length; i += 1) {
+      const id = td[i]?.id;
+      if (id) todoIdxById.set(id, i);
+    }
+  }
+
   function serialize(fn) {
     const next = writeChain.then(fn, fn);
     writeChain = next.catch(() => {});
     return next;
   }
 
-  async function readJsonOrNull(filePath) {
+  async function ensureDir() {
+    if (dirEnsured) return;
+    await fs.promises.mkdir(resolvedDir, { recursive: true });
+    dirEnsured = true;
+  }
+
+  async function statStampOrNull(filePath) {
     try {
-      const text = await fs.promises.readFile(filePath, 'utf8');
-      return JSON.parse(text);
+      const st = await fs.promises.stat(filePath);
+      return `${st.mtimeMs}:${st.size}`;
     } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        return null;
-      }
+      if (err && err.code === 'ENOENT') return null;
       throw err;
     }
   }
 
   async function readProfile() {
-    const raw = await readJsonOrNull(profilePath);
-    return normalizeProfile(raw);
+    const stamp = await statStampOrNull(profilePath);
+    if (stamp === null) {
+      cachedProfile = normalizeProfile(null);
+      cachedProfileStamp = null;
+      return cachedProfile;
+    }
+    if (cachedProfile !== null && stamp === cachedProfileStamp) {
+      return cachedProfile;
+    }
+    const text = await fs.promises.readFile(profilePath, 'utf8');
+    cachedProfile = normalizeProfile(JSON.parse(text));
+    cachedProfileStamp = stamp;
+    return cachedProfile;
   }
 
   async function readState() {
-    const raw = await readJsonOrNull(statePath);
-    return normalizeState(raw);
+    const stamp = await statStampOrNull(statePath);
+    if (stamp === null) {
+      cachedState = normalizeState(null);
+      cachedStateStamp = null;
+      rebuildIndexes(cachedState);
+      return cachedState;
+    }
+    if (cachedState !== null && stamp === cachedStateStamp) {
+      return cachedState;
+    }
+    const text = await fs.promises.readFile(statePath, 'utf8');
+    cachedState = normalizeState(JSON.parse(text));
+    cachedStateStamp = stamp;
+    rebuildIndexes(cachedState);
+    return cachedState;
   }
 
   async function appendLedger(entry) {
-    await fs.promises.mkdir(resolvedDir, { recursive: true });
+    await ensureDir();
     const record = {
       timestamp: new Date().toISOString(),
       ...entry,
@@ -278,13 +331,19 @@ export function createStore(dataDir) {
             : existing.completedAt || new Date().toISOString(),
       });
 
-      await atomicWriteJson(profilePath, next);
-      await appendLedger({
-        type: 'save_profile',
-        emailAddress: next.emailAddress,
-        aggressiveness: next.aggressiveness,
-        completedAt: next.completedAt,
-      });
+      await ensureDir();
+      await Promise.all([
+        atomicWriteJson(profilePath, next, { skipMkdir: true }).then(async () => {
+          cachedProfile = next;
+          cachedProfileStamp = await statStampOrNull(profilePath);
+        }),
+        appendLedger({
+          type: 'save_profile',
+          emailAddress: next.emailAddress,
+          aggressiveness: next.aggressiveness,
+          completedAt: next.completedAt,
+        }),
+      ]);
 
       return { profile: next, state };
     });
@@ -335,17 +394,24 @@ export function createStore(dataDir) {
         ...(payload.stats && typeof payload.stats === 'object' ? payload.stats : {}),
       });
 
-      await atomicWriteJson(statePath, nextState);
-      await appendLedger({
-        type: 'sync_run',
-        lastSyncedAt,
-        counts: {
-          autoUnsubscribed: nextState.autoUnsubscribed.length,
-          manualUnsubscribeQueue: nextState.manualUnsubscribeQueue.length,
-          todos: nextState.todos.length,
-          archiveManifest: nextState.archiveManifest.length,
-        },
-      });
+      await ensureDir();
+      rebuildIndexes(nextState);
+      await Promise.all([
+        atomicWriteJson(statePath, nextState, { skipMkdir: true }).then(async () => {
+          cachedState = nextState;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'sync_run',
+          lastSyncedAt,
+          counts: {
+            autoUnsubscribed: nextState.autoUnsubscribed.length,
+            manualUnsubscribeQueue: nextState.manualUnsubscribeQueue.length,
+            todos: nextState.todos.length,
+            archiveManifest: nextState.archiveManifest.length,
+          },
+        }),
+      ]);
 
       return { profile, state: nextState };
     });
@@ -354,8 +420,10 @@ export function createStore(dataDir) {
   async function updateUnsubscribe({ id, status }) {
     return serialize(async () => {
       const [profile, state] = await Promise.all([readProfile(), readState()]);
-      const idx = state.manualUnsubscribeQueue.findIndex((entry) => entry && entry.id === id);
-      if (idx === -1) {
+      const idx = manualIdxById.has(id)
+        ? manualIdxById.get(id)
+        : state.manualUnsubscribeQueue.findIndex((entry) => entry && entry.id === id);
+      if (idx === -1 || !state.manualUnsubscribeQueue[idx] || state.manualUnsubscribeQueue[idx].id !== id) {
         const err = new Error(`Manual unsubscribe item not found: ${id}`);
         err.code = 'NOT_FOUND';
         throw err;
@@ -363,33 +431,56 @@ export function createStore(dataDir) {
 
       const updatedAt = new Date().toISOString();
       const current = state.manualUnsubscribeQueue[idx];
+      const prevStatus = current.status || 'pending';
       const updatedItem = {
         ...current,
         status,
         updatedAt,
       };
       state.manualUnsubscribeQueue[idx] = updatedItem;
-      state.stats = computeStats(state, state.stats);
 
-      let nextProfile = profile;
-      const domain = extractDomain(current.domain || current.sender || current.from || '');
-      if (status === 'whitelisted' && domain) {
-        if (!profile.whitelistDomains.includes(domain)) {
-          nextProfile = normalizeProfile({
-            ...profile,
-            whitelistDomains: [...profile.whitelistDomains, domain],
-          });
-          await atomicWriteJson(profilePath, nextProfile);
+      if (prevStatus !== status) {
+        const wasPending = prevStatus === 'pending';
+        const isPending = status === 'pending';
+        if (wasPending && !isPending) {
+          state.stats.manualPendingCount = Math.max(0, (state.stats.manualPendingCount || 0) - 1);
+          state.stats.manualDoneCount = (state.stats.manualDoneCount || 0) + 1;
+        } else if (!wasPending && isPending) {
+          state.stats.manualPendingCount = (state.stats.manualPendingCount || 0) + 1;
+          state.stats.manualDoneCount = Math.max(0, (state.stats.manualDoneCount || 0) - 1);
         }
       }
 
-      await atomicWriteJson(statePath, state);
-      await appendLedger({
-        type: 'update_unsubscribe',
-        id,
-        status,
-        domain: domain || null,
-      });
+      await ensureDir();
+      let nextProfile = profile;
+      const domain = extractDomain(current.domain || current.sender || current.from || '');
+      const ops = [];
+      if (status === 'whitelisted' && domain && !profile.whitelistDomains.includes(domain)) {
+        nextProfile = normalizeProfile({
+          ...profile,
+          whitelistDomains: [...profile.whitelistDomains, domain],
+        });
+        ops.push(
+          atomicWriteJson(profilePath, nextProfile, { skipMkdir: true }).then(async () => {
+            cachedProfile = nextProfile;
+            cachedProfileStamp = await statStampOrNull(profilePath);
+          }),
+        );
+      }
+
+      ops.push(
+        atomicWriteJson(statePath, state, { skipMkdir: true }).then(async () => {
+          cachedState = state;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'update_unsubscribe',
+          id,
+          status,
+          domain: domain || null,
+        }),
+      );
+      await Promise.all(ops);
 
       return { item: updatedItem, profile: nextProfile, state };
     });
@@ -398,8 +489,10 @@ export function createStore(dataDir) {
   async function toggleTodo({ id, status, priority, bucket }) {
     return serialize(async () => {
       const [profile, state] = await Promise.all([readProfile(), readState()]);
-      const idx = state.todos.findIndex((entry) => entry && entry.id === id);
-      if (idx === -1) {
+      const idx = todoIdxById.has(id)
+        ? todoIdxById.get(id)
+        : state.todos.findIndex((entry) => entry && entry.id === id);
+      if (idx === -1 || !state.todos[idx] || state.todos[idx].id !== id) {
         const err = new Error(`To-Do item not found: ${id}`);
         err.code = 'NOT_FOUND';
         throw err;
@@ -407,10 +500,11 @@ export function createStore(dataDir) {
 
       const updatedAt = new Date().toISOString();
       const current = state.todos[idx];
+      const prevStatus = current.status || 'open';
       const nextPriority = priority || current.priority;
       const nextBucket =
         bucket || (priority && PRIORITY_TO_BUCKET[priority] ? PRIORITY_TO_BUCKET[priority] : current.bucket);
-      const nextStatus = status || current.status || 'open';
+      const nextStatus = status || prevStatus;
 
       const updatedItem = {
         ...current,
@@ -420,15 +514,27 @@ export function createStore(dataDir) {
         updatedAt,
       };
       state.todos[idx] = updatedItem;
-      state.stats = computeStats(state, state.stats);
 
-      await atomicWriteJson(statePath, state);
-      await appendLedger({
-        type: 'toggle_todo',
-        id,
-        status: nextStatus,
-        ...(priority ? { priority: nextPriority } : {}),
-      });
+      if (prevStatus !== nextStatus) {
+        if (prevStatus === 'open') state.stats.todosOpenCount = Math.max(0, (state.stats.todosOpenCount || 0) - 1);
+        else if (prevStatus === 'done') state.stats.todosDoneCount = Math.max(0, (state.stats.todosDoneCount || 0) - 1);
+        if (nextStatus === 'open') state.stats.todosOpenCount = (state.stats.todosOpenCount || 0) + 1;
+        else if (nextStatus === 'done') state.stats.todosDoneCount = (state.stats.todosDoneCount || 0) + 1;
+      }
+
+      await ensureDir();
+      await Promise.all([
+        atomicWriteJson(statePath, state, { skipMkdir: true }).then(async () => {
+          cachedState = state;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'toggle_todo',
+          id,
+          status: nextStatus,
+          ...(priority ? { priority: nextPriority } : {}),
+        }),
+      ]);
 
       return { item: updatedItem, profile, state };
     });
