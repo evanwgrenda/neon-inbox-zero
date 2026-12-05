@@ -10,7 +10,10 @@ import {
   VALID_UNSUBSCRIBE_STATUSES,
   atomicWriteFile,
   createStore,
+  extractDomain,
+  extractEmailAddress,
   resolveDataDir,
+  resolveSelectedSenders,
 } from './store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -312,6 +315,50 @@ function validateScanControl(args) {
   return { ok: true, data: args };
 }
 
+const QUERY_GROUPS_ALLOWED_KEYS = new Set(['filter', 'groupBy', 'minMessages', 'offset', 'limit']);
+const VALID_GROUP_BY_MODES = new Set(['category', 'volume', 'unsub_method', 'confidence']);
+function validateQueryGroups(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, QUERY_GROUPS_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (args.filter !== undefined && typeof args.filter !== 'string') {
+    return { ok: false, error: 'Invalid arguments: filter: expected string' };
+  }
+  if (args.groupBy !== undefined && !VALID_GROUP_BY_MODES.has(args.groupBy)) {
+    return { ok: false, error: 'Invalid arguments: groupBy: invalid enum value' };
+  }
+  if (args.minMessages !== undefined && (!Number.isInteger(args.minMessages) || args.minMessages < 0)) {
+    return { ok: false, error: 'Invalid arguments: minMessages: expected non-negative integer' };
+  }
+  if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) {
+    return { ok: false, error: 'Invalid arguments: offset: expected non-negative integer' };
+  }
+  if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) {
+    return { ok: false, error: 'Invalid arguments: limit: expected positive integer' };
+  }
+  return { ok: true, data: args };
+}
+
+const BULK_GROUP_ACTION_ALLOWED_KEYS = new Set(['action', 'senderIds']);
+const VALID_BULK_ACTIONS = new Set(['unsubscribe_selected', 'whitelist_selected', 'promote_todo']);
+function validateBulkGroupAction(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, BULK_GROUP_ACTION_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (typeof args.action !== 'string' || !VALID_BULK_ACTIONS.has(args.action)) {
+    return { ok: false, error: 'Invalid arguments: action: invalid enum value' };
+  }
+  if (!Array.isArray(args.senderIds) || args.senderIds.length === 0) {
+    return { ok: false, error: 'Invalid arguments: senderIds: expected non-empty string[]' };
+  }
+  for (let i = 0; i < args.senderIds.length; i += 1) {
+    if (typeof args.senderIds[i] !== 'string' || args.senderIds[i].trim().length === 0) {
+      return { ok: false, error: `Invalid arguments: senderIds.${i}: expected non-empty string` };
+    }
+  }
+  return { ok: true, data: args };
+}
+
 const TOOL_DEFINITIONS = [
   {
     name: 'open_inbox_zero',
@@ -505,6 +552,48 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'inbox_zero_query_groups',
+    title: 'Query & Filter Email Sender Groups',
+    description:
+      'Group, filter, and paginate scanned email senders by category, volume, unsubscribe method, or AI confidence.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: { type: 'string' },
+        groupBy: { type: 'string', enum: ['category', 'volume', 'unsub_method', 'confidence'] },
+        minMessages: { type: 'integer', minimum: 0 },
+        offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'inbox_zero_bulk_group_action',
+    title: 'Execute Bulk Action on Selected Senders',
+    description:
+      'Execute bulk unsubscribe (RFC 8058 one-click with manual fallback), whitelist domains, or promote P1 To-Dos for selected senders.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['unsubscribe_selected', 'whitelist_selected', 'promote_todo'] },
+        senderIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['action', 'senderIds'],
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 function resolveUiHtmlPath() {
@@ -591,6 +680,145 @@ function toolError(message) {
 
 function parseWithSchema(validator, args) {
   return validator(args ?? {});
+}
+
+const PROTECTED_GROUP_CATEGORIES = new Set([
+  'actionable_todo',
+  'receipts_finance',
+  'travel_events',
+  'security_accounts',
+  'protected_keep',
+]);
+
+function sortSendersDescending(senders) {
+  senders.sort((a, b) => {
+    const ca = Number(a?.messageCount) || 0;
+    const cb = Number(b?.messageCount) || 0;
+    if (cb !== ca) return cb - ca;
+    const da = a?.latestDate ? String(a.latestDate) : '';
+    const db = b?.latestDate ? String(b.latestDate) : '';
+    return db < da ? -1 : db > da ? 1 : 0;
+  });
+  return senders;
+}
+
+function groupSendersByModeLocal(emailGroups = [], mode = 'category') {
+  const groups = Array.isArray(emailGroups) ? emailGroups : [];
+  if (mode === 'category') {
+    return groups
+      .filter((g) => g && typeof g === 'object')
+      .map((g) => {
+        const senders = Array.isArray(g.senders) ? g.senders.map((s) => ({ ...s, category: s.category || g.category || g.id })) : [];
+        const msgCount = Number.isFinite(g.messageCount)
+          ? g.messageCount
+          : senders.reduce((sum, s) => sum + (Number(s.messageCount) || 0), 0);
+        return {
+          id: g.id || g.category || 'needs_review',
+          label: g.label || g.id || 'Needs Review',
+          category: g.category || g.id || 'needs_review',
+          messageCount: msgCount,
+          senderCount: Number.isFinite(g.senderCount) ? g.senderCount : senders.length,
+          gmailSearchUrl: g.gmailSearchUrl || 'https://mail.google.com/mail/u/0/#inbox',
+          senders: sortSendersDescending(senders),
+        };
+      });
+  }
+
+  const allSenders = [];
+  for (const grp of groups) {
+    if (!grp || !Array.isArray(grp.senders)) continue;
+    const grpCat = grp.category || grp.id || 'needs_review';
+    for (const s of grp.senders) {
+      if (!s || typeof s !== 'object') continue;
+      allSenders.push({ ...s, category: s.category || grpCat });
+    }
+  }
+
+  let bucketDefs;
+  let classifyBucket;
+
+  if (mode === 'volume') {
+    bucketDefs = [
+      { id: 'top_20plus', label: 'Top Offenders (20+ msgs)', category: 'top_20plus', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+      { id: 'medium_5_to_19', label: 'High Volume (5–19 msgs)', category: 'medium_5_to_19', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+      { id: 'low_1_to_4', label: 'Low Volume (1–4 msgs)', category: 'low_1_to_4', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+    ];
+    classifyBucket = (s) => {
+      const count = Number(s.messageCount) || 0;
+      if (count >= 20) return 'top_20plus';
+      if (count >= 5) return 'medium_5_to_19';
+      return 'low_1_to_4';
+    };
+  } else if (mode === 'unsub_method') {
+    bucketDefs = [
+      { id: 'rfc8058', label: 'One-Click Auto-Unsub (RFC 8058)', category: 'rfc8058', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#search/in%3Ainbox+category%3Apromotions' },
+      { id: 'manual_unsub', label: 'Manual Click / Mailto Needed', category: 'manual_unsub', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+      { id: 'protected_keep', label: 'Protected / Keep', category: 'protected_keep', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#search/in%3Ainbox+category%3Aprimary' },
+      { id: 'no_unsub_header', label: 'No Unsub Header', category: 'no_unsub_header', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+    ];
+    classifyBucket = (s) => {
+      const method = String(s.unsubscribeMethod || s.method || 'none').toLowerCase();
+      if (
+        method === 'protected_keep' ||
+        method === 'vip_protected' ||
+        s.protected === true ||
+        PROTECTED_GROUP_CATEGORIES.has(String(s.category || '').toLowerCase())
+      ) {
+        return 'protected_keep';
+      }
+      if (method === 'rfc8058') return 'rfc8058';
+      if (method === 'mailto' || method === 'web_form' || method === 'manual' || (s.unsubscribeUrl && method !== 'none')) {
+        return 'manual_unsub';
+      }
+      if (s.unsubscribeUrl) return 'manual_unsub';
+      return 'no_unsub_header';
+    };
+  } else {
+    bucketDefs = [
+      { id: 'high_confidence', label: 'High Confidence (>=85%)', category: 'high_confidence', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+      { id: 'low_confidence', label: 'Needs Review (<85%)', category: 'low_confidence', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+      { id: 'deterministic', label: 'Deterministic Rules', category: 'deterministic', gmailSearchUrl: 'https://mail.google.com/mail/u/0/#inbox' },
+    ];
+    classifyBucket = (s) => {
+      if (typeof s.decisionConfidence === 'number' && Number.isFinite(s.decisionConfidence)) {
+        return s.decisionConfidence >= 0.85 ? 'high_confidence' : 'low_confidence';
+      }
+      return 'deterministic';
+    };
+  }
+
+  const bucketMap = new Map(bucketDefs.map((def) => [def.id, { ...def, messageCount: 0, senderCount: 0, senders: [] }]));
+  for (const s of allSenders) {
+    const key = classifyBucket(s);
+    const bucket = bucketMap.get(key) || bucketMap.values().next().value;
+    bucket.senders.push(s);
+    bucket.messageCount += Number(s.messageCount) || 0;
+  }
+
+  const out = [];
+  for (const bucket of bucketMap.values()) {
+    if (bucket.senders.length === 0) continue;
+    sortSendersDescending(bucket.senders);
+    bucket.senderCount = bucket.senders.length;
+    out.push(bucket);
+  }
+  return out;
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor;
+        cursor += 1;
+        results[idx] = await worker(items[idx], idx);
+      }
+    }),
+  );
+  return results;
 }
 
 /**
@@ -794,6 +1022,322 @@ export function createMcpServer(store) {
             ? 'Paused full-inbox scan cleanly (checkpoint saved).'
             : `Scan ready (${parsed.data.scope || 'inbox'} / ${parsed.data.batchMode || 'all'}).`,
           { profile, state },
+        );
+      }
+
+      case 'inbox_zero_query_groups': {
+        const parsed = parseWithSchema(validateQueryGroups, rawArgs);
+        if (!parsed.ok) return toolError(parsed.error);
+
+        const groupBy = parsed.data.groupBy || 'category';
+        const filter = (parsed.data.filter || '').trim();
+        const needle = filter.toLowerCase();
+        const minMessages = parsed.data.minMessages ?? 0;
+        const offset = parsed.data.offset ?? 0;
+        const limit = parsed.data.limit ?? 250;
+
+        const { state } = await store.getSnapshot();
+        const rawGroups = Array.isArray(state.emailGroups) ? state.emailGroups : [];
+
+        let grouped;
+        try {
+          const groupsUrl = new URL('../src/classifier/groups.mjs', import.meta.url);
+          const mod = await import(groupsUrl.href);
+          grouped =
+            typeof mod.groupSendersByMode === 'function'
+              ? mod.groupSendersByMode(rawGroups, groupBy)
+              : groupSendersByModeLocal(rawGroups, groupBy);
+        } catch {
+          grouped = groupSendersByModeLocal(rawGroups, groupBy);
+        }
+
+        const filteredGroups = [];
+        let totalSenders = 0;
+        let totalMessages = 0;
+
+        for (const grp of Array.isArray(grouped) ? grouped : []) {
+          if (!grp || !Array.isArray(grp.senders)) continue;
+          const labelMatches = needle ? String(grp.label || '').toLowerCase().includes(needle) : true;
+          const matchedSenders = [];
+          let grpMsgSum = 0;
+
+          for (const s of grp.senders) {
+            if (!s || typeof s !== 'object') continue;
+            const count = Number(s.messageCount) || 0;
+            if (count < minMessages) continue;
+            if (needle && !labelMatches) {
+              const hay = [s.sender, s.senderEmail, s.domain, s.sampleSubject];
+              const hit = hay.some((v) => typeof v === 'string' && v.toLowerCase().includes(needle));
+              if (!hit) continue;
+            }
+            matchedSenders.push(s);
+            grpMsgSum += count;
+          }
+
+          if (matchedSenders.length === 0) continue;
+          totalSenders += matchedSenders.length;
+          totalMessages += grpMsgSum;
+          filteredGroups.push({
+            ...grp,
+            senderCount: matchedSenders.length,
+            messageCount: grpMsgSum,
+            senders: matchedSenders,
+          });
+        }
+
+        const pagedGroups = [];
+        let seen = 0;
+        let taken = 0;
+
+        for (const grp of filteredGroups) {
+          if (taken >= limit) break;
+          const groupLen = grp.senders.length;
+          if (seen + groupLen <= offset) {
+            seen += groupLen;
+            continue;
+          }
+          const startIdx = Math.max(0, offset - seen);
+          const remaining = limit - taken;
+          const pageSenders = grp.senders.slice(startIdx, startIdx + remaining);
+          seen += groupLen;
+          if (pageSenders.length > 0) {
+            taken += pageSenders.length;
+            pagedGroups.push({
+              ...grp,
+              senders: pageSenders,
+            });
+          }
+        }
+
+        const summary = {
+          totalGroups: filteredGroups.length,
+          totalSenders,
+          totalMessages,
+          returnedGroups: pagedGroups.length,
+          returnedSenders: taken,
+          hasMore: offset + taken < totalSenders,
+          groupBy,
+          filter,
+          minMessages,
+        };
+
+        const payload = {
+          groups: pagedGroups,
+          totalSenders,
+          totalMessages,
+          groupBy,
+          offset,
+          limit,
+          summary,
+        };
+
+        return toolResult(
+          `Queried ${taken} of ${totalSenders} senders (${totalMessages} messages) grouped by ${groupBy}.`,
+          payload,
+        );
+      }
+
+      case 'inbox_zero_bulk_group_action': {
+        const parsed = parseWithSchema(validateBulkGroupAction, rawArgs);
+        if (!parsed.ok) return toolError(parsed.error);
+
+        const { action, senderIds } = parsed.data;
+
+        if (action === 'whitelist_selected') {
+          try {
+            const res = await store.bulkWhitelistSenders({ senderIds });
+            return toolResult(
+              `Whitelisted ${res.processedCount} selected sender(s) and added domains to profile.whitelistDomains.`,
+              res,
+            );
+          } catch (err) {
+            if (err && err.code === 'NOT_FOUND') return toolError(err.message);
+            throw err;
+          }
+        }
+
+        if (action === 'promote_todo') {
+          try {
+            const res = await store.bulkPromoteTodos({ senderIds });
+            return toolResult(
+              `Created/merged ${res.processedCount} P1 To-Do item(s) for selected senders.`,
+              res,
+            );
+          } catch (err) {
+            if (err && err.code === 'NOT_FOUND') return toolError(err.message);
+            throw err;
+          }
+        }
+
+        // action === 'unsubscribe_selected'
+        const { profile, state } = await store.getSnapshot();
+        const resolved = resolveSelectedSenders(state, senderIds);
+        if (resolved.senders.length === 0) {
+          return toolError('No matching senders found for the provided senderIds.');
+        }
+
+        const vipSenders = new Set((profile.vipSenders || []).map((v) => String(v).toLowerCase()));
+        const vipDomains = (profile.vipDomains || []).map((v) => String(v).toLowerCase().replace(/^@/, ''));
+        const whitelistDomains = (profile.whitelistDomains || []).map((v) => String(v).toLowerCase().replace(/^@/, ''));
+        const matchesDomainList = (d, list) =>
+          Boolean(d) && list.some((target) => d === target || d.endsWith(`.${target}`));
+        const isProtectedBulkTarget = (s, email, domain, method, category) => {
+          if (s.protected === true) return true;
+          if (method === 'protected_keep' || method === 'vip_protected') return true;
+          if (category === 'needs_review' || PROTECTED_GROUP_CATEGORIES.has(category)) return true;
+          if (
+            s.decisionSource === 'gemini-decision-1' &&
+            !(typeof s.decisionConfidence === 'number' && s.decisionConfidence >= 0.85)
+          ) {
+            return true;
+          }
+          if (email && vipSenders.has(email)) return true;
+          if (matchesDomainList(domain, vipDomains) || matchesDomainList(domain, whitelistDomains)) return true;
+          return false;
+        };
+
+        const rfc8058Candidates = [];
+        const nonRfc8058Candidates = [];
+        const candidateById = new Map();
+        const processedIds = [];
+        const processedEmails = [];
+        let protectedSkippedCount = 0;
+
+        for (let i = 0; i < resolved.senders.length; i += 1) {
+          const s = resolved.senders[i];
+          const email = extractEmailAddress(s.senderEmail || s.email || s.sender || s.from || '');
+          const domain = extractDomain(s.domain || s.senderEmail || s.sender || s.from || '');
+          const method = String(s.method || s.unsubscribeMethod || 'none').toLowerCase();
+          const category = String(s.category || '').toLowerCase();
+          if (isProtectedBulkTarget(s, email, domain, method, category)) {
+            protectedSkippedCount += 1;
+            continue;
+          }
+          if (s.id) processedIds.push(s.id);
+          if (email) processedEmails.push(email);
+          const mailtoUrl =
+            s.mailtoUrl ||
+            s.preferredMailtoUrl ||
+            (typeof s.unsubscribeUrl === 'string' && s.unsubscribeUrl.toLowerCase().startsWith('mailto:')
+              ? s.unsubscribeUrl
+              : null);
+          const gmailUrl =
+            s.gmailUrl ||
+            s.gmailSearchUrl ||
+            (domain
+              ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(`in:inbox from:@${domain}`)}`
+              : null);
+          const id = String(s.id || s.senderEmail || domain || `bulk_sender_${i + 1}`);
+          const candidate = {
+            ...s,
+            id,
+            sender: s.sender || s.senderEmail || domain || 'Unknown sender',
+            domain,
+            method,
+            unsubscribeMethod: method,
+            unsubscribeUrl: s.unsubscribeUrl || null,
+            mailtoUrl,
+            gmailUrl,
+          };
+          candidateById.set(id, candidate);
+          if (method === 'rfc8058') {
+            rfc8058Candidates.push(candidate);
+          } else {
+            nonRfc8058Candidates.push(candidate);
+          }
+        }
+
+        const processedCount = resolved.senders.length - protectedSkippedCount;
+        if (processedCount === 0) {
+          return toolResult('All selected senders are protected/whitelisted and were skipped.', {
+            action: 'unsubscribe_selected',
+            processedCount: 0,
+            succeededCount: 0,
+            fallbackCount: 0,
+            profile,
+            state,
+          });
+        }
+
+        const executorUrl = new URL('../src/executor/index.mjs', import.meta.url);
+        const { executeApprovedManifest } = await import(executorUrl.href);
+
+        const autoUnsubscribedItems = [];
+        const manualQueueItems = [];
+
+        if (rfc8058Candidates.length > 0) {
+          const batchId = Date.now();
+          const execResults = await runWithConcurrency(rfc8058Candidates, 6, (candidate, idx) =>
+            executeApprovedManifest(
+              {
+                manifestId: `bulk_${batchId}_${idx}`,
+                approved: true,
+                autoUnsubscribe: [candidate],
+                manualUnsubscribeQueue: [],
+                archiveIds: [],
+                todos: [],
+              },
+              {
+                approved: true,
+                timeoutMs: 10_000,
+                ledgerPath: store.ledgerPath,
+              },
+            ),
+          );
+          for (const er of execResults) {
+            for (const okItem of er.autoUnsubscribed || []) autoUnsubscribedItems.push(okItem);
+            for (const manItem of er.manualUnsubscribeQueue || []) {
+              const orig = candidateById.get(manItem.id);
+              manualQueueItems.push({
+                ...manItem,
+                mailtoUrl: manItem.mailtoUrl || orig?.mailtoUrl || null,
+                gmailUrl: manItem.gmailUrl || orig?.gmailUrl || null,
+              });
+            }
+          }
+        }
+
+        if (nonRfc8058Candidates.length > 0) {
+          const nonRfcResult = await executeApprovedManifest(
+            {
+              manifestId: `bulk_manual_${Date.now()}`,
+              approved: true,
+              autoUnsubscribe: nonRfc8058Candidates,
+              manualUnsubscribeQueue: [],
+              archiveIds: [],
+              todos: [],
+            },
+            {
+              approved: true,
+              timeoutMs: 10_000,
+              ledgerPath: store.ledgerPath,
+            },
+          );
+          for (const manItem of nonRfcResult.manualUnsubscribeQueue || []) {
+            const orig = candidateById.get(manItem.id);
+            manualQueueItems.push({
+              ...manItem,
+              mailtoUrl: manItem.mailtoUrl || orig?.mailtoUrl || null,
+              gmailUrl: manItem.gmailUrl || orig?.gmailUrl || null,
+            });
+          }
+        }
+
+        const result = await store.applyBulkUnsubscribe({
+          processedCount,
+          autoUnsubscribedItems,
+          manualQueueItems,
+          matchedIds: processedIds,
+          matchedAutoQueueIds: resolved.matchedAutoQueueIds.filter(
+            (qid) => processedIds.includes(qid) || !resolved.senders.some((s) => s.id === qid),
+          ),
+          matchedEmails: processedEmails,
+          senderIds,
+        });
+
+        return toolResult(
+          `Processed ${result.processedCount} selected sender(s): ${result.succeededCount} unsubscribed via RFC 8058, ${result.fallbackCount} routed to Manual Unsubscribes.`,
+          result,
         );
       }
 

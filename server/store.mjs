@@ -87,6 +87,19 @@ export function resolveDataDir(argv = process.argv.slice(2), env = process.env) 
 }
 
 /**
+ * Extract a normalized lowercase email address from a sender string.
+ */
+export function extractEmailAddress(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const angleMatch = trimmed.match(/<([^>]+)>/);
+  const candidate = angleMatch ? angleMatch[1] : trimmed;
+  const emailMatch = candidate.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  return emailMatch ? emailMatch[0].toLowerCase() : '';
+}
+
+/**
  * Extract a normalized lowercase domain from a sender string or domain.
  */
 export function extractDomain(value) {
@@ -105,6 +118,165 @@ export function extractDomain(value) {
   }
 
   return trimmed.replace(/^mailto:/i, '').replace(/[>\s]+$/g, '').toLowerCase();
+}
+
+/**
+ * Resolve senderIds against state.emailGroups[].senders[] and state.autoUnsubscribeQueue[]
+ * matching by id, senderEmail, or domain.
+ */
+export function resolveSelectedSenders(state, senderIds = []) {
+  const tokens = Array.isArray(senderIds)
+    ? senderIds.map((v) => String(v ?? '').trim()).filter(Boolean)
+    : [];
+  const exactTokens = new Set(tokens);
+  const lowerTokens = new Set();
+  for (const tok of tokens) {
+    const low = tok.toLowerCase();
+    lowerTokens.add(low);
+    if (low.startsWith('@')) lowerTokens.add(low.slice(1));
+  }
+
+  const emailGroups = Array.isArray(state?.emailGroups) ? state.emailGroups : [];
+  const autoQueue = Array.isArray(state?.autoUnsubscribeQueue) ? state.autoUnsubscribeQueue : [];
+
+  const groupSenders = [];
+  for (const grp of emailGroups) {
+    if (!grp || !Array.isArray(grp.senders)) continue;
+    const grpCat = grp.category || grp.id || 'needs_review';
+    for (const s of grp.senders) {
+      if (!s || typeof s !== 'object') continue;
+      groupSenders.push({ ...s, category: s.category || grpCat });
+    }
+  }
+
+  const getIds = (item) => {
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    const email = extractEmailAddress(item.senderEmail || item.email || item.sender || item.from || '');
+    const domain = extractDomain(item.domain || item.senderDomain || email || item.sender || item.from || '');
+    return { id, email, domain };
+  };
+
+  const matchesTokens = (item) => {
+    const { id, email, domain } = getIds(item);
+    if (id && (exactTokens.has(id) || lowerTokens.has(id.toLowerCase()))) return true;
+    if (email && lowerTokens.has(email)) return true;
+    if (domain && lowerTokens.has(domain)) return true;
+    return false;
+  };
+
+  const autoById = new Map();
+  const autoByEmail = new Map();
+  const autoByDomain = new Map();
+  for (const q of autoQueue) {
+    if (!q || typeof q !== 'object') continue;
+    const { id, email, domain } = getIds(q);
+    if (id) autoById.set(id, q);
+    if (email && !autoByEmail.has(email)) autoByEmail.set(email, q);
+    if (domain) {
+      if (!autoByDomain.has(domain)) autoByDomain.set(domain, []);
+      autoByDomain.get(domain).push(q);
+    }
+  }
+
+  const groupById = new Map();
+  const groupByEmail = new Map();
+  for (const s of groupSenders) {
+    const { id, email } = getIds(s);
+    if (id) groupById.set(id, s);
+    if (email && !groupByEmail.has(email)) groupByEmail.set(email, s);
+  }
+
+  const mergedByKey = new Map();
+  const matchedIds = new Set();
+  const matchedAutoQueueIds = new Set();
+  const matchedEmails = new Set();
+  const matchedDomains = new Set();
+
+  const addResolved = (primary, secondary) => {
+    const base = secondary ? { ...secondary, ...primary } : { ...primary };
+    if (secondary) {
+      if (!base.mailtoUrl && secondary.mailtoUrl) base.mailtoUrl = secondary.mailtoUrl;
+      if (!base.gmailUrl && secondary.gmailUrl) base.gmailUrl = secondary.gmailUrl;
+      if (!base.gmailSearchUrl && secondary.gmailSearchUrl) base.gmailSearchUrl = secondary.gmailSearchUrl;
+      if (!base.latestThreadUrl && secondary.latestThreadUrl) base.latestThreadUrl = secondary.latestThreadUrl;
+      if (!base.unsubscribeUrl && secondary.unsubscribeUrl) base.unsubscribeUrl = secondary.unsubscribeUrl;
+      if ((!base.unsubscribeMethod || base.unsubscribeMethod === 'none') && (secondary.unsubscribeMethod || secondary.method)) {
+        base.unsubscribeMethod = secondary.unsubscribeMethod || secondary.method;
+      }
+      if (!base.method && (secondary.method || secondary.unsubscribeMethod)) {
+        base.method = secondary.method || secondary.unsubscribeMethod;
+      }
+      if (!base.sampleSubject && secondary.sampleSubject) base.sampleSubject = secondary.sampleSubject;
+    }
+
+    const { id, email, domain } = getIds(base);
+    if (email && !base.senderEmail) base.senderEmail = email;
+    if (domain && !base.domain) base.domain = domain;
+    if (!base.mailtoUrl && typeof base.unsubscribeUrl === 'string' && base.unsubscribeUrl.toLowerCase().startsWith('mailto:')) {
+      base.mailtoUrl = base.unsubscribeUrl;
+    }
+    if (!base.gmailUrl && base.gmailSearchUrl) {
+      base.gmailUrl = base.gmailSearchUrl;
+    }
+
+    const key = email ? `email:${email}` : id ? `id:${id}` : domain ? `domain:${domain}` : `idx:${mergedByKey.size}`;
+    if (!mergedByKey.has(key)) {
+      mergedByKey.set(key, base);
+    } else {
+      const prev = mergedByKey.get(key);
+      mergedByKey.set(key, {
+        ...base,
+        ...prev,
+        mailtoUrl: prev.mailtoUrl || base.mailtoUrl || null,
+        gmailUrl: prev.gmailUrl || base.gmailUrl || base.gmailSearchUrl || null,
+        gmailSearchUrl: prev.gmailSearchUrl || base.gmailSearchUrl || null,
+        latestThreadUrl: prev.latestThreadUrl || base.latestThreadUrl || null,
+        unsubscribeUrl: prev.unsubscribeUrl || base.unsubscribeUrl || null,
+      });
+    }
+
+    if (id) matchedIds.add(id);
+    if (email) matchedEmails.add(email);
+    if (domain) matchedDomains.add(domain);
+  };
+
+  for (const s of groupSenders) {
+    if (!matchesTokens(s)) continue;
+    const { id, email, domain } = getIds(s);
+    const domainAutoList = domain ? autoByDomain.get(domain) : null;
+    const domainAutoCandidate =
+      domainAutoList && domainAutoList.length === 1
+        ? (() => {
+            const qEmail = extractEmailAddress(
+              domainAutoList[0].senderEmail || domainAutoList[0].email || domainAutoList[0].sender || domainAutoList[0].from || '',
+            );
+            return !email || !qEmail || email === qEmail ? domainAutoList[0] : null;
+          })()
+        : null;
+    const linkedAuto =
+      (id && autoById.get(id)) ||
+      (email && autoByEmail.get(email)) ||
+      domainAutoCandidate;
+    if (linkedAuto?.id) matchedAutoQueueIds.add(linkedAuto.id);
+    if (s.id) matchedIds.add(s.id);
+    addResolved(s, linkedAuto);
+  }
+
+  for (const q of autoQueue) {
+    if (!matchesTokens(q)) continue;
+    const { id, email } = getIds(q);
+    if (q.id) matchedAutoQueueIds.add(q.id);
+    const linkedGroup = (id && groupById.get(id)) || (email && groupByEmail.get(email)) || null;
+    addResolved(q, linkedGroup);
+  }
+
+  return {
+    senders: Array.from(mergedByKey.values()),
+    matchedIds: Array.from(matchedIds),
+    matchedAutoQueueIds: Array.from(matchedAutoQueueIds),
+    matchedEmails: Array.from(matchedEmails),
+    matchedDomains: Array.from(matchedDomains),
+  };
 }
 
 function dedupeStrings(values, { lowercase = false } = {}) {
@@ -605,6 +777,280 @@ export function createStore(dataDir) {
     });
   }
 
+  async function applyBulkUnsubscribe({
+    processedCount = 0,
+    autoUnsubscribedItems = [],
+    manualQueueItems = [],
+    matchedIds = [],
+    matchedAutoQueueIds = [],
+    matchedEmails = [],
+    senderIds = [],
+  }) {
+    return serialize(async () => {
+      const [profile, state] = await Promise.all([readProfile(), readState()]);
+
+      const existingAuto = Array.isArray(state.autoUnsubscribed) ? [...state.autoUnsubscribed] : [];
+      const autoIdxById = new Map();
+      for (let i = 0; i < existingAuto.length; i += 1) {
+        if (existingAuto[i]?.id) autoIdxById.set(existingAuto[i].id, i);
+      }
+      for (const item of autoUnsubscribedItems) {
+        if (!item) continue;
+        if (item.id && autoIdxById.has(item.id)) {
+          existingAuto[autoIdxById.get(item.id)] = item;
+        } else {
+          if (item.id) autoIdxById.set(item.id, existingAuto.length);
+          existingAuto.push(item);
+        }
+      }
+
+      const existingManual = Array.isArray(state.manualUnsubscribeQueue) ? [...state.manualUnsubscribeQueue] : [];
+      const manualMapById = new Map();
+      for (let i = 0; i < existingManual.length; i += 1) {
+        if (existingManual[i]?.id) manualMapById.set(existingManual[i].id, i);
+      }
+      for (const item of manualQueueItems) {
+        if (!item?.id) continue;
+        if (manualMapById.has(item.id)) {
+          const prev = existingManual[manualMapById.get(item.id)];
+          existingManual[manualMapById.get(item.id)] = {
+            ...prev,
+            ...item,
+            mailtoUrl: item.mailtoUrl || prev.mailtoUrl || null,
+            gmailUrl: item.gmailUrl || prev.gmailUrl || null,
+          };
+        } else {
+          existingManual.unshift(item);
+          // Rebuild index offsets after unshift
+          manualMapById.clear();
+          for (let i = 0; i < existingManual.length; i += 1) {
+            if (existingManual[i]?.id) manualMapById.set(existingManual[i].id, i);
+          }
+        }
+      }
+
+      const removeIdSet = new Set([...matchedIds, ...matchedAutoQueueIds]);
+      const removeEmailSet = new Set(matchedEmails.map((e) => e.toLowerCase()));
+      const remainingAutoQueue = (state.autoUnsubscribeQueue || []).filter((item) => {
+        if (!item) return false;
+        if (item.id && removeIdSet.has(item.id)) return false;
+        const email = extractEmailAddress(item.senderEmail || item.email || item.sender || item.from || '');
+        if (email && removeEmailSet.has(email)) return false;
+        return true;
+      });
+
+      const nextState = {
+        ...state,
+        autoUnsubscribed: existingAuto,
+        autoUnsubscribeQueue: remainingAutoQueue,
+        manualUnsubscribeQueue: existingManual,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      nextState.stats = computeStats(nextState, state.stats);
+
+      await ensureDir();
+      rebuildIndexes(nextState);
+      await Promise.all([
+        atomicWriteJson(statePath, nextState, { skipMkdir: true }).then(async () => {
+          cachedState = nextState;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'bulk_group_action',
+          action: 'unsubscribe_selected',
+          processedCount,
+          succeededCount: autoUnsubscribedItems.length,
+          fallbackCount: manualQueueItems.length,
+          senderIds,
+        }),
+      ]);
+
+      return {
+        action: 'unsubscribe_selected',
+        processedCount,
+        succeededCount: autoUnsubscribedItems.length,
+        fallbackCount: manualQueueItems.length,
+        profile,
+        state: nextState,
+      };
+    });
+  }
+
+  async function bulkWhitelistSenders({ senderIds }) {
+    return serialize(async () => {
+      const [profile, state] = await Promise.all([readProfile(), readState()]);
+      const resolved = resolveSelectedSenders(state, senderIds);
+      if (resolved.senders.length === 0) {
+        const err = new Error('No matching senders found for the provided senderIds.');
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+
+      const domainSet = new Set(resolved.matchedDomains);
+      for (const s of resolved.senders) {
+        const d = extractDomain(s.domain || s.senderEmail || s.sender || s.from || '');
+        if (d) domainSet.add(d);
+      }
+      const nextProfile = normalizeProfile({
+        ...profile,
+        whitelistDomains: [...profile.whitelistDomains, ...domainSet],
+      });
+
+      const removeIdSet = new Set([...resolved.matchedIds, ...resolved.matchedAutoQueueIds]);
+      const removeEmailSet = new Set(resolved.matchedEmails);
+      const matchesResolved = (item) => {
+        if (!item) return false;
+        if (item.id && removeIdSet.has(item.id)) return true;
+        const email = extractEmailAddress(item.senderEmail || item.email || item.sender || item.from || '');
+        if (email && removeEmailSet.has(email)) return true;
+        const domain = extractDomain(item.domain || item.senderDomain || email || item.sender || item.from || '');
+        if (domain && domainSet.has(domain)) return true;
+        return false;
+      };
+
+      const remainingAutoQueue = (state.autoUnsubscribeQueue || []).filter((item) => !matchesResolved(item));
+      const updatedAt = new Date().toISOString();
+      const updatedManualQueue = (state.manualUnsubscribeQueue || []).map((item) =>
+        matchesResolved(item) ? { ...item, status: 'whitelisted', updatedAt } : item,
+      );
+
+      const nextState = {
+        ...state,
+        autoUnsubscribeQueue: remainingAutoQueue,
+        manualUnsubscribeQueue: updatedManualQueue,
+        lastSyncedAt: updatedAt,
+      };
+      nextState.stats = computeStats(nextState, state.stats);
+
+      await ensureDir();
+      rebuildIndexes(nextState);
+      await Promise.all([
+        atomicWriteJson(profilePath, nextProfile, { skipMkdir: true }).then(async () => {
+          cachedProfile = nextProfile;
+          cachedProfileStamp = await statStampOrNull(profilePath);
+        }),
+        atomicWriteJson(statePath, nextState, { skipMkdir: true }).then(async () => {
+          cachedState = nextState;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'bulk_group_action',
+          action: 'whitelist_selected',
+          processedCount: resolved.senders.length,
+          domains: Array.from(domainSet),
+          senderIds,
+        }),
+      ]);
+
+      return {
+        action: 'whitelist_selected',
+        processedCount: resolved.senders.length,
+        succeededCount: resolved.senders.length,
+        fallbackCount: 0,
+        profile: nextProfile,
+        state: nextState,
+      };
+    });
+  }
+
+  async function bulkPromoteTodos({ senderIds }) {
+    return serialize(async () => {
+      const [profile, state] = await Promise.all([readProfile(), readState()]);
+      const resolved = resolveSelectedSenders(state, senderIds);
+      if (resolved.senders.length === 0) {
+        const err = new Error('No matching senders found for the provided senderIds.');
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+
+      const now = new Date().toISOString();
+      const nextTodos = Array.isArray(state.todos) ? [...state.todos] : [];
+
+      for (const s of resolved.senders) {
+        const email = extractEmailAddress(s.senderEmail || s.email || s.sender || s.from || '');
+        const domain = extractDomain(s.domain || email || s.sender || s.from || '');
+        const senderLabel = s.sender || email || domain || 'Unknown sender';
+        const rawKey = (email || domain || s.id || senderLabel).toLowerCase().replace(/[^a-z0-9@._-]+/g, '_');
+        const todoId = `todo_sender_${rawKey}`;
+        const threadUrl =
+          s.latestThreadUrl ||
+          s.gmailSearchUrl ||
+          s.gmailUrl ||
+          (domain ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(`in:inbox from:@${domain}`)}` : undefined);
+
+        const existingIdx = nextTodos.findIndex((t) => {
+          if (!t) return false;
+          if (t.id === todoId) return true;
+          const tEmail = extractEmailAddress(t.from || t.sender || '');
+          if (email && tEmail && tEmail === email) return true;
+          if (threadUrl && t.threadUrl && t.threadUrl === threadUrl) return true;
+          return false;
+        });
+
+        if (existingIdx !== -1) {
+          const prev = nextTodos[existingIdx];
+          nextTodos[existingIdx] = {
+            ...prev,
+            priority: 'P1',
+            bucket: 'P1 This Week',
+            status: 'open',
+            ...(threadUrl ? { threadUrl } : {}),
+            updatedAt: now,
+          };
+        } else {
+          const subject = s.sampleSubject || `Follow up: ${senderLabel}`;
+          const count = Number.isFinite(s.messageCount) ? s.messageCount : 1;
+          nextTodos.push({
+            id: todoId,
+            title: subject,
+            subject,
+            sender: senderLabel,
+            from: email || senderLabel,
+            ...(domain ? { domain } : {}),
+            priority: 'P1',
+            bucket: 'P1 This Week',
+            action: count > 1 ? `Review ${count} messages from ${senderLabel}` : `Follow up with ${senderLabel}`,
+            status: 'open',
+            ...(threadUrl ? { threadUrl } : {}),
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      const nextState = {
+        ...state,
+        todos: nextTodos,
+        lastSyncedAt: now,
+      };
+      nextState.stats = computeStats(nextState, state.stats);
+
+      await ensureDir();
+      rebuildIndexes(nextState);
+      await Promise.all([
+        atomicWriteJson(statePath, nextState, { skipMkdir: true }).then(async () => {
+          cachedState = nextState;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'bulk_group_action',
+          action: 'promote_todo',
+          processedCount: resolved.senders.length,
+          senderIds,
+        }),
+      ]);
+
+      return {
+        action: 'promote_todo',
+        processedCount: resolved.senders.length,
+        succeededCount: resolved.senders.length,
+        fallbackCount: 0,
+        profile,
+        state: nextState,
+      };
+    });
+  }
+
   return {
     dataDir: resolvedDir,
     profilePath,
@@ -617,6 +1063,9 @@ export function createStore(dataDir) {
     updateUnsubscribe,
     toggleTodo,
     setScanControl,
+    applyBulkUnsubscribe,
+    bulkWhitelistSenders,
+    bulkPromoteTodos,
     appendLedger,
   };
 }
