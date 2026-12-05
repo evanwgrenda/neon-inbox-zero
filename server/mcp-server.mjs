@@ -133,6 +133,7 @@ function validateTodoItem(item, index) {
 
 const SYNC_ALLOWED_KEYS = new Set([
   'autoUnsubscribed',
+  'autoUnsubscribeQueue',
   'manualUnsubscribeQueue',
   'todos',
   'emailGroups',
@@ -153,6 +154,15 @@ function validateSyncRun(args) {
       if (!isPlainObject(args.autoUnsubscribed[i])) {
         return { ok: false, error: `Invalid arguments: autoUnsubscribed.${i}: expected object` };
       }
+    }
+  }
+  if (args.autoUnsubscribeQueue !== undefined) {
+    if (!Array.isArray(args.autoUnsubscribeQueue)) {
+      return { ok: false, error: 'Invalid arguments: autoUnsubscribeQueue: expected array' };
+    }
+    for (let i = 0; i < args.autoUnsubscribeQueue.length; i += 1) {
+      const err = validateManualQueueItem(args.autoUnsubscribeQueue[i], i);
+      if (err) return { ok: false, error: `Invalid arguments: ${err}` };
     }
   }
   if (args.manualUnsubscribeQueue !== undefined) {
@@ -272,6 +282,36 @@ function validateExportTodos(args) {
   return { ok: true, data: args };
 }
 
+const EXECUTE_AUTO_ALLOWED_KEYS = new Set(['ids']);
+function validateExecuteAutoUnsubscribes(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, EXECUTE_AUTO_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (!Array.isArray(args.ids) || args.ids.length === 0 || !isStringArray(args.ids)) {
+    return { ok: false, error: 'Invalid arguments: ids: expected non-empty string[]' };
+  }
+  return { ok: true, data: args };
+}
+
+const SCAN_CONTROL_ALLOWED_KEYS = new Set(['action', 'scope', 'batchMode']);
+const VALID_SCAN_SCOPES = new Set(['inbox', 'unread', 'promotions', 'all']);
+const VALID_BATCH_MODES = new Set(['wave_500', 'all']);
+function validateScanControl(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, SCAN_CONTROL_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (args.action !== 'start' && args.action !== 'pause') {
+    return { ok: false, error: 'Invalid arguments: action: expected "start" or "pause"' };
+  }
+  if (args.scope !== undefined && !VALID_SCAN_SCOPES.has(args.scope)) {
+    return { ok: false, error: 'Invalid arguments: scope: invalid enum value' };
+  }
+  if (args.batchMode !== undefined && !VALID_BATCH_MODES.has(args.batchMode)) {
+    return { ok: false, error: 'Invalid arguments: batchMode: invalid enum value' };
+  }
+  return { ok: true, data: args };
+}
+
 const TOOL_DEFINITIONS = [
   {
     name: 'open_inbox_zero',
@@ -310,6 +350,7 @@ const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         autoUnsubscribed: { type: 'array', items: { type: 'object' } },
+        autoUnsubscribeQueue: { type: 'array', items: { type: 'object' } },
         manualUnsubscribeQueue: { type: 'array', items: { type: 'object' } },
         todos: { type: 'array', items: { type: 'object' } },
         emailGroups: { type: 'array', items: { type: 'object' } },
@@ -422,6 +463,45 @@ const TOOL_DEFINITIONS = [
     _meta: {
       ui: {
         visibility: ['app', 'model'],
+      },
+    },
+  },
+  {
+    name: 'inbox_zero_execute_auto_unsubscribes',
+    title: 'Execute Selected RFC 8058 One-Click Unsubscribes',
+    description:
+      'Execute approved RFC 8058 one-click HTTP POST unsubscribes for user-selected sender IDs directly from the side pane, routing any failures into manualUnsubscribeQueue.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['ids'],
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'inbox_zero_scan_control',
+    title: 'Control Full-Inbox Scanner',
+    description: 'Signal start or pause for the full-inbox paginated scanner and persist scan scope/mode.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'pause'] },
+        scope: { type: 'string', enum: ['inbox', 'unread', 'promotions', 'all'] },
+        batchMode: { type: 'string', enum: ['wave_500', 'all'] },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
       },
     },
   },
@@ -640,6 +720,81 @@ export function createMcpServer(store) {
           outDir,
           ...exportResult,
         });
+      }
+
+      case 'inbox_zero_execute_auto_unsubscribes': {
+        const parsed = parseWithSchema(validateExecuteAutoUnsubscribes, rawArgs);
+        if (!parsed.ok) return toolError(parsed.error);
+
+        const { profile, state } = await store.getSnapshot();
+        const selectedSet = new Set(parsed.data.ids);
+        const queue = Array.isArray(state.autoUnsubscribeQueue) ? state.autoUnsubscribeQueue : [];
+        const selectedItems = queue.filter((item) => item && selectedSet.has(item.id));
+        if (selectedItems.length === 0) {
+          return toolError('No matching one-click unsubscribe items found in queue.');
+        }
+
+        const executorUrl = new URL('../src/executor/index.mjs', import.meta.url);
+        const { executeApprovedManifest } = await import(executorUrl.href);
+        const execResult = await executeApprovedManifest(
+          {
+            manifestId: `ui_${Date.now()}`,
+            approved: true,
+            autoUnsubscribe: selectedItems,
+            manualUnsubscribeQueue: [],
+            archiveIds: [],
+            todos: [],
+          },
+          {
+            approved: true,
+            ledgerPath: store.ledgerPath,
+          },
+        );
+
+        const remainingAutoQueue = queue.filter((item) => !item || !selectedSet.has(item.id));
+        const mergedAutoUnsubscribed = [
+          ...(Array.isArray(state.autoUnsubscribed) ? state.autoUnsubscribed : []),
+          ...(execResult.autoUnsubscribed || []),
+        ];
+
+        const existingManual = Array.isArray(state.manualUnsubscribeQueue) ? [...state.manualUnsubscribeQueue] : [];
+        const existingManualIds = new Set(existingManual.map((m) => m?.id).filter(Boolean));
+        for (const failed of execResult.manualUnsubscribeQueue || []) {
+          if (failed?.id && !existingManualIds.has(failed.id)) {
+            existingManual.unshift(failed);
+            existingManualIds.add(failed.id);
+          }
+        }
+
+        const synced = await store.syncRun({
+          autoUnsubscribed: mergedAutoUnsubscribed,
+          autoUnsubscribeQueue: remainingAutoQueue,
+          manualUnsubscribeQueue: existingManual,
+        });
+
+        const okCount = (execResult.autoUnsubscribed || []).length;
+        const fallbackCount = (execResult.manualUnsubscribeQueue || []).length;
+        return toolResult(
+          `Executed ${selectedItems.length} one-click unsubscribes: ${okCount} succeeded, ${fallbackCount} moved to Manual Unsubscribes.`,
+          {
+            succeededCount: okCount,
+            fallbackCount,
+            profile: synced.profile,
+            state: synced.state,
+          },
+        );
+      }
+
+      case 'inbox_zero_scan_control': {
+        const parsed = parseWithSchema(validateScanControl, rawArgs);
+        if (!parsed.ok) return toolError(parsed.error);
+        const { profile, state } = await store.setScanControl(parsed.data);
+        return toolResult(
+          parsed.data.action === 'pause'
+            ? 'Paused full-inbox scan cleanly (checkpoint saved).'
+            : `Scan ready (${parsed.data.scope || 'inbox'} / ${parsed.data.batchMode || 'all'}).`,
+          { profile, state },
+        );
       }
 
       default: {

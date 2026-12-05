@@ -33,6 +33,7 @@ export function createDefaultState() {
   return {
     version: 1,
     autoUnsubscribed: [],
+    autoUnsubscribeQueue: [],
     manualUnsubscribeQueue: [],
     todos: [],
     emailGroups: [],
@@ -41,6 +42,7 @@ export function createDefaultState() {
     stats: {
       scannedCount: 0,
       autoUnsubscribedCount: 0,
+      autoReadyCount: 0,
       manualPendingCount: 0,
       manualDoneCount: 0,
       todosOpenCount: 0,
@@ -146,6 +148,7 @@ export async function atomicWriteJson(filePath, data, opts) {
 
 function computeStats(state, baseStats = {}) {
   const manualQueue = Array.isArray(state.manualUnsubscribeQueue) ? state.manualUnsubscribeQueue : [];
+  const autoQueue = Array.isArray(state.autoUnsubscribeQueue) ? state.autoUnsubscribeQueue : [];
   const todos = Array.isArray(state.todos) ? state.todos : [];
   const autoUnsubscribed = Array.isArray(state.autoUnsubscribed) ? state.autoUnsubscribed : [];
   const archiveManifest = Array.isArray(state.archiveManifest) ? state.archiveManifest : [];
@@ -158,6 +161,7 @@ function computeStats(state, baseStats = {}) {
   return {
     ...(baseStats && typeof baseStats === 'object' && !Array.isArray(baseStats) ? baseStats : {}),
     autoUnsubscribedCount: autoUnsubscribed.length,
+    autoReadyCount: autoQueue.length,
     manualPendingCount,
     manualDoneCount,
     todosOpenCount,
@@ -202,6 +206,9 @@ function normalizeState(raw) {
   const state = {
     version: 1,
     autoUnsubscribed: Array.isArray(merged.autoUnsubscribed) ? merged.autoUnsubscribed : defaults.autoUnsubscribed,
+    autoUnsubscribeQueue: Array.isArray(merged.autoUnsubscribeQueue)
+      ? merged.autoUnsubscribeQueue
+      : defaults.autoUnsubscribeQueue,
     manualUnsubscribeQueue: Array.isArray(merged.manualUnsubscribeQueue)
       ? merged.manualUnsubscribeQueue
       : defaults.manualUnsubscribeQueue,
@@ -363,6 +370,11 @@ export function createStore(dataDir) {
       const autoUnsubscribed =
         payload.autoUnsubscribed !== undefined ? payload.autoUnsubscribed : existing.autoUnsubscribed;
 
+      const autoUnsubscribeQueue =
+        payload.autoUnsubscribeQueue !== undefined
+          ? payload.autoUnsubscribeQueue
+          : existing.autoUnsubscribeQueue || [];
+
       const rawManual =
         payload.manualUnsubscribeQueue !== undefined
           ? payload.manualUnsubscribeQueue
@@ -397,6 +409,7 @@ export function createStore(dataDir) {
       const nextState = {
         version: 1,
         autoUnsubscribed,
+        autoUnsubscribeQueue,
         manualUnsubscribeQueue,
         todos,
         emailGroups,
@@ -555,6 +568,43 @@ export function createStore(dataDir) {
     });
   }
 
+  async function setScanControl({ action, scope, batchMode }) {
+    return serialize(async () => {
+      const [profile, state] = await Promise.all([readProfile(), readState()]);
+      const pauseFile = path.join(resolvedDir, 'scan.pause');
+      await ensureDir();
+      if (action === 'pause') {
+        await fs.promises.writeFile(pauseFile, `${new Date().toISOString()}\n`, 'utf8');
+      } else {
+        await fs.promises.unlink(pauseFile).catch(() => {});
+      }
+
+      const prevProg = state.scanProgress && typeof state.scanProgress === 'object' ? state.scanProgress : {};
+      state.scanProgress = {
+        ...prevProg,
+        status: action === 'pause' ? 'idle' : 'scanning',
+        ...(scope ? { scope } : {}),
+        ...(batchMode ? { batchMode } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+
+      await Promise.all([
+        atomicWriteJson(statePath, state, { skipMkdir: true }).then(async () => {
+          cachedState = state;
+          cachedStateStamp = await statStampOrNull(statePath);
+        }),
+        appendLedger({
+          type: 'scan_control',
+          action,
+          scope: scope || prevProg.scope || 'inbox',
+          batchMode: batchMode || prevProg.batchMode || 'all',
+        }),
+      ]);
+
+      return { profile, state };
+    });
+  }
+
   return {
     dataDir: resolvedDir,
     profilePath,
@@ -566,6 +616,7 @@ export function createStore(dataDir) {
     syncRun,
     updateUnsubscribe,
     toggleTodo,
+    setScanControl,
     appendLedger,
   };
 }

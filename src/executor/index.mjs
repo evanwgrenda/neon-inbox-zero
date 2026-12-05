@@ -252,6 +252,9 @@ function normalizeCandidateBase(item, idx, fallbackPrefix = 'item') {
   const method = String(item.method || item.unsubscribeMethod || item.unsubscribe?.method || 'none').toLowerCase();
   const id = String(item.id || item.senderKey || `${fallbackPrefix}_${domain}_${idx + 1}`);
 
+  const mailtoUrl = pickRawUrlForItem(item, 'mailto');
+  const safeMailto = mailtoUrl && String(mailtoUrl).toLowerCase().startsWith('mailto:') ? String(mailtoUrl) : null;
+
   return {
     id,
     sender,
@@ -261,6 +264,7 @@ function normalizeCandidateBase(item, idx, fallbackPrefix = 'item') {
     method,
     category: String(item.category || 'sales_promo'),
     sampleSubject,
+    mailtoUrl: safeMailto,
     gmailUrl:
       typeof item.gmailUrl === 'string' && item.gmailUrl
         ? item.gmailUrl
@@ -280,6 +284,7 @@ function toManualQueueEntry(base, unsubscribeUrl, failureReason, status = 'pendi
     domain: base.domain,
     messageCount: base.messageCount,
     unsubscribeUrl: unsubscribeUrl ?? null,
+    mailtoUrl: base.mailtoUrl ?? null,
     gmailUrl: base.gmailUrl ?? null,
     method: base.method,
     failureReason: String(failureReason || 'Requires manual confirmation'),
@@ -410,6 +415,8 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
       messageCount: base.messageCount,
       messageIds: [...base.messageIds],
       unsubscribeUrl: urlCheck.url,
+      mailtoUrl: base.mailtoUrl ?? null,
+      gmailUrl: base.gmailUrl ?? null,
       method: 'rfc8058',
       category: base.category,
       sampleSubject: base.sampleSubject,

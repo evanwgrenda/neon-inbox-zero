@@ -5,6 +5,8 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 
 type TabId = 'setup' | 'groups' | 'unsubscribes' | 'todos';
+type ScanScope = 'inbox' | 'unread' | 'promotions' | 'all';
+type BatchMode = 'wave_500' | 'all';
 type Aggressiveness = 'ruthless' | 'balanced' | 'review_first';
 type ArchiveBehavior = 'archive_after_confirm' | 'label_only';
 type UnsubStatus = 'pending' | 'done' | 'whitelisted' | 'block_requested';
@@ -32,12 +34,24 @@ interface ManualUnsubscribeItem {
   messageCount?: number;
   threadCount?: number;
   unsubscribeUrl?: string;
+  mailtoUrl?: string | null;
   url?: string;
   gmailUrl?: string;
   method?: string;
   failureReason?: string;
   reason?: string;
   status?: UnsubStatus;
+  sampleSubject?: string;
+}
+
+interface AutoUnsubscribeItem {
+  id: string;
+  sender?: string;
+  domain?: string;
+  messageCount?: number;
+  unsubscribeUrl?: string;
+  mailtoUrl?: string | null;
+  gmailUrl?: string | null;
   sampleSubject?: string;
 }
 
@@ -67,6 +81,8 @@ interface EmailGroup {
 
 interface ScanProgress {
   status?: 'idle' | 'scanning' | 'paused_rate_limit' | 'complete';
+  scope?: ScanScope;
+  batchMode?: BatchMode;
   scannedMessages?: number;
   totalInboxMessages?: number;
   oldestDate?: string | null;
@@ -94,6 +110,7 @@ interface TodoItem {
 
 interface InboxState {
   autoUnsubscribed?: unknown[];
+  autoUnsubscribeQueue?: AutoUnsubscribeItem[];
   manualUnsubscribeQueue?: ManualUnsubscribeItem[];
   todos?: TodoItem[];
   emailGroups?: EmailGroup[];
@@ -113,6 +130,11 @@ interface AppModel {
   profile: InboxProfile;
   state: InboxState;
   groupsFilter: string;
+  scanScope: ScanScope;
+  batchMode: BatchMode;
+  selectedAutoIds: Set<string>;
+  autoSelectionInitialized: boolean;
+  runningAutoUnsub: boolean;
   openedIds: Set<string>;
   busyActionIds: Set<string>;
   savingProfile: boolean;
@@ -148,6 +170,7 @@ const model: AppModel = {
   },
   state: {
     autoUnsubscribed: [],
+    autoUnsubscribeQueue: [],
     manualUnsubscribeQueue: [],
     todos: [],
     emailGroups: [],
@@ -157,6 +180,11 @@ const model: AppModel = {
     lastSyncedAt: null,
   },
   groupsFilter: '',
+  scanScope: 'inbox',
+  batchMode: 'all',
+  selectedAutoIds: new Set<string>(),
+  autoSelectionInitialized: false,
+  runningAutoUnsub: false,
   openedIds: new Set<string>(),
   busyActionIds: new Set<string>(),
   savingProfile: false,
@@ -175,9 +203,17 @@ const elScanProgressLabel = document.getElementById('scan-progress-label') as HT
 const elScanProgressBar = document.getElementById('scan-progressbar') as HTMLElement;
 const elScanProgressFill = document.getElementById('scan-progress-fill') as HTMLElement;
 const btnScanAllPanel = document.getElementById('btn-scan-all-panel') as HTMLButtonElement;
+const btnPauseScan = document.getElementById('btn-pause-scan') as HTMLButtonElement;
 const elGroupsFilter = document.getElementById('groups-filter') as HTMLInputElement;
 const elGroupsList = document.getElementById('groups-list') as HTMLElement;
 const elGroupsEmpty = document.getElementById('groups-empty') as HTMLElement;
+
+const elAutoUnsubDeck = document.getElementById('auto-unsub-deck') as HTMLElement;
+const elAutoDeckCount = document.getElementById('auto-deck-count') as HTMLElement;
+const btnAutoSelectAll = document.getElementById('btn-auto-select-all') as HTMLButtonElement;
+const btnAutoSelectNone = document.getElementById('btn-auto-select-none') as HTMLButtonElement;
+const btnRunAutoUnsub = document.getElementById('btn-run-auto-unsub') as HTMLButtonElement;
+const elAutoUnsubList = document.getElementById('auto-unsub-list') as HTMLElement;
 const elBanner = document.getElementById('banner') as HTMLElement;
 const elBannerText = document.getElementById('banner-text') as HTMLElement;
 const btnBannerClose = document.getElementById('btn-banner-close') as HTMLButtonElement;
@@ -312,6 +348,7 @@ function normalizeIncomingState(payload: Record<string, unknown> | undefined): {
 
   const hasStateArrays =
     Array.isArray(stateSource.manualUnsubscribeQueue) ||
+    Array.isArray(stateSource.autoUnsubscribeQueue) ||
     Array.isArray(stateSource.todos) ||
     Array.isArray(stateSource.emailGroups) ||
     Array.isArray(stateSource.autoUnsubscribed) ||
@@ -321,6 +358,9 @@ function normalizeIncomingState(payload: Record<string, unknown> | undefined): {
   if (hasStateArrays) {
     out.state = {
       autoUnsubscribed: Array.isArray(stateSource.autoUnsubscribed) ? stateSource.autoUnsubscribed : [],
+      autoUnsubscribeQueue: Array.isArray(stateSource.autoUnsubscribeQueue)
+        ? (stateSource.autoUnsubscribeQueue as AutoUnsubscribeItem[])
+        : [],
       manualUnsubscribeQueue: Array.isArray(stateSource.manualUnsubscribeQueue)
         ? (stateSource.manualUnsubscribeQueue as ManualUnsubscribeItem[])
         : [],
@@ -350,7 +390,24 @@ function mergePayload(payload: Record<string, unknown> | undefined): void {
   }
   if (parsed.state) {
     model.state = { ...model.state, ...parsed.state };
+    const autoQueue = getAutoUnsubscribeQueue();
+    if (!model.autoSelectionInitialized && autoQueue.length > 0) {
+      model.selectedAutoIds = new Set(autoQueue.map((item) => item.id));
+      model.autoSelectionInitialized = true;
+    } else {
+      const validIds = new Set(autoQueue.map((item) => item.id));
+      for (const id of Array.from(model.selectedAutoIds)) {
+        if (!validIds.has(id)) model.selectedAutoIds.delete(id);
+      }
+    }
+    if (parsed.state.scanProgress?.scope) {
+      model.scanScope = parsed.state.scanProgress.scope;
+    }
+    if (parsed.state.scanProgress?.batchMode) {
+      model.batchMode = parsed.state.scanProgress.batchMode;
+    }
   }
+  syncLivePolling();
   if (parsed.tab) {
     setActiveTab(parsed.tab, false);
   } else if (!model.userPinnedTab) {
@@ -395,6 +452,24 @@ function setActiveTab(tab: TabId, userInitiated = true): void {
 
 function getEmailGroups(): EmailGroup[] {
   return Array.isArray(model.state.emailGroups) ? model.state.emailGroups : [];
+}
+
+function getAutoUnsubscribeQueue(): AutoUnsubscribeItem[] {
+  return Array.isArray(model.state.autoUnsubscribeQueue) ? model.state.autoUnsubscribeQueue : [];
+}
+
+let livePollTimer: number | null = null;
+function syncLivePolling(): void {
+  const status = model.state.scanProgress?.status;
+  const shouldPoll = status === 'scanning' || status === 'paused_rate_limit';
+  if (shouldPoll && livePollTimer === null) {
+    livePollTimer = window.setInterval(() => {
+      void fetchLiveState(true);
+    }, 2800);
+  } else if (!shouldPoll && livePollTimer !== null) {
+    window.clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
 }
 
 function getManualQueue(): ManualUnsubscribeItem[] {
@@ -495,7 +570,7 @@ function renderChromeAndBadges(): void {
   const groups = getEmailGroups();
   elGroupsCount.textContent = String(groups.length);
 
-  const pendingCount = getPendingUnsubscribes().length;
+  const pendingCount = getPendingUnsubscribes().length + getAutoUnsubscribeQueue().length;
   elUnsubCount.textContent = String(pendingCount);
   elUnsubCount.classList.toggle('amber', pendingCount > 0);
 
@@ -537,7 +612,80 @@ function renderChromeAndBadges(): void {
   }
 }
 
+function renderAutoUnsubDeck(): void {
+  const queue = getAutoUnsubscribeQueue();
+  if (queue.length === 0) {
+    elAutoUnsubDeck.hidden = true;
+    return;
+  }
+
+  elAutoUnsubDeck.hidden = false;
+  const selectedCount = queue.filter((item) => model.selectedAutoIds.has(item.id)).length;
+  const totalMsgs = queue.reduce((acc, item) => acc + (item.messageCount || 1), 0);
+  elAutoDeckCount.textContent = `${queue.length} senders · ${totalMsgs} msgs`;
+
+  btnRunAutoUnsub.disabled = model.runningAutoUnsub || selectedCount === 0 || !model.connected;
+  btnRunAutoUnsub.textContent = model.runningAutoUnsub
+    ? `Unsubscribing ${selectedCount}…`
+    : `Unsubscribe Selected (${selectedCount})`;
+
+  elAutoUnsubList.innerHTML = '';
+  for (const item of queue.slice(0, 80)) {
+    const row = document.createElement('label');
+    row.className = 'auto-check-row';
+
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = model.selectedAutoIds.has(item.id);
+    box.disabled = model.runningAutoUnsub;
+    box.addEventListener('change', () => {
+      if (box.checked) model.selectedAutoIds.add(item.id);
+      else model.selectedAutoIds.delete(item.id);
+      renderAutoUnsubDeck();
+    });
+
+    const info = document.createElement('div');
+    info.className = 'auto-check-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'auto-check-name';
+    nameEl.textContent = item.sender || item.domain || item.id;
+    const subEl = document.createElement('span');
+    subEl.className = 'auto-check-sub';
+    subEl.textContent = `${item.domain || ''}${item.sampleSubject ? ` · ${item.sampleSubject}` : ''}`;
+    info.appendChild(nameEl);
+    info.appendChild(subEl);
+
+    const right = document.createElement('div');
+    right.className = 'auto-check-right';
+    const cnt = document.createElement('span');
+    cnt.className = 'count-pill';
+    cnt.textContent = `${item.messageCount || 1}×`;
+    right.appendChild(cnt);
+
+    const gmailUrl = getSafeWebUrl(item.gmailUrl);
+    if (gmailUrl) {
+      const btnG = document.createElement('button');
+      btnG.type = 'button';
+      btnG.className = 'btn-action btn-tiny';
+      btnG.textContent = 'Gmail ↗';
+      btnG.disabled = !model.canOpenLinks;
+      btnG.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleOpenGmailThread(gmailUrl);
+      });
+      right.appendChild(btnG);
+    }
+
+    row.appendChild(box);
+    row.appendChild(info);
+    row.appendChild(right);
+    elAutoUnsubList.appendChild(row);
+  }
+}
+
 function renderManualUnsubscribes(): void {
+  renderAutoUnsubDeck();
   const allItems = getManualQueue();
   const pending = getPendingUnsubscribes();
   const cleared = getClearedUnsubscribes();
@@ -721,6 +869,35 @@ function buildUnsubCard(item: ManualUnsubscribeItem): HTMLElement {
   });
 
   actions.appendChild(btnOpen);
+
+  // Multi-tool fallback: Mailto unsubscribe (zero web/WAF blocking!)
+  const safeMailto = sanitizeSafeUrl(item.mailtoUrl);
+  if (safeMailto && safeMailto.startsWith('mailto:') && model.canSendMessage) {
+    const btnMailto = document.createElement('button');
+    btnMailto.type = 'button';
+    btnMailto.className = 'btn-action';
+    btnMailto.textContent = 'Mailto Unsub';
+    btnMailto.disabled = busy;
+    btnMailto.title = 'Unsubscribe via RFC 2369 mailto: using Gmail (avoids blocked web pages)';
+    btnMailto.addEventListener('click', () => {
+      void handleMailtoUnsubscribe(item, safeMailto);
+    });
+    actions.appendChild(btnMailto);
+  }
+
+  // Multi-tool fallback: Live Chrome Assist (for standard confirmation forms; hands off cleanly on CAPTCHAs)
+  if (safeUrl && safeUrl.startsWith('http') && model.canSendMessage) {
+    const btnChrome = document.createElement('button');
+    btnChrome.type = 'button';
+    btnChrome.className = 'btn-action';
+    btnChrome.textContent = 'Chrome Assist';
+    btnChrome.disabled = busy;
+    btnChrome.title = 'Open in live Chrome via antigravity-chrome to click standard unsubscribe confirmation (hands off if CAPTCHA appears)';
+    btnChrome.addEventListener('click', () => {
+      void handleChromeAssistUnsub(item, safeUrl);
+    });
+    actions.appendChild(btnChrome);
+  }
 
   const senderGmailUrl =
     getSafeWebUrl(item.gmailUrl) ||
@@ -908,22 +1085,39 @@ function renderGroups(): void {
   const totalInbox = Number(prog?.totalInboxMessages ?? 0);
   const pct = totalInbox > 0 ? Math.min(100, Math.round((scanned / totalInbox) * 100)) : scanned > 0 ? 100 : 0;
 
+  const isRunning = prog?.status === 'scanning' || prog?.status === 'paused_rate_limit';
+  btnPauseScan.hidden = !isRunning;
+
+  document.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.scope === model.scanScope);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-batch]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.batch === model.batchMode);
+  });
+
   if (totalInbox > 0) {
     const statusSuffix =
       prog?.status === 'complete'
         ? ' · Complete'
-        : prog?.status === 'scanning'
-          ? ' · Scanning…'
-          : '';
+        : prog?.status === 'paused_rate_limit'
+          ? ' · Quota cooldown…'
+          : prog?.status === 'scanning'
+            ? ' · Scanning live…'
+            : '';
     elScanProgressLabel.textContent = `${scanned.toLocaleString()} of ${totalInbox.toLocaleString()} (${pct}%)${statusSuffix}`;
-    btnScanAllPanel.textContent =
-      scanned < totalInbox
-        ? `Continue Full Scan (${scanned.toLocaleString()} / ${totalInbox.toLocaleString()})`
+    btnScanAllPanel.textContent = isRunning
+      ? 'Scanning in Progress…'
+      : scanned < totalInbox
+        ? model.batchMode === 'wave_500'
+          ? `Scan Next +500 (${scanned.toLocaleString()} / ${totalInbox.toLocaleString()})`
+          : `Scan All Remaining (${(totalInbox - scanned).toLocaleString()} left)`
         : 'Rescan All Inbox Emails';
+    btnScanAllPanel.disabled = isRunning;
   } else {
     elScanProgressLabel.textContent =
       scanned > 0 ? `${scanned.toLocaleString()} emails scanned` : 'Not scanned yet';
-    btnScanAllPanel.textContent = 'Scan All Inbox Emails';
+    btnScanAllPanel.textContent = model.batchMode === 'wave_500' ? 'Scan First +500 Emails' : 'Scan All Inbox Emails';
+    btnScanAllPanel.disabled = isRunning;
   }
   elScanProgressBar.setAttribute('aria-valuenow', String(pct));
   elScanProgressFill.style.width = `${pct}%`;
@@ -970,6 +1164,19 @@ function renderGroups(): void {
 
     const right = document.createElement('div');
     right.className = 'group-summary-right';
+    if (model.canSendMessage && grp.id !== 'actionable_todo' && grp.id !== 'receipts_finance' && grp.id !== 'security_accounts') {
+      const btnArchiveGrp = document.createElement('button');
+      btnArchiveGrp.type = 'button';
+      btnArchiveGrp.className = 'btn-action btn-tiny';
+      btnArchiveGrp.textContent = `Archive (${grp.messageCount})`;
+      btnArchiveGrp.title = `Reversibly archive all ${grp.messageCount} emails in ${grp.label}`;
+      btnArchiveGrp.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleArchiveGroup(grp);
+      });
+      right.appendChild(btnArchiveGrp);
+    }
     const grpGmailUrl = getSafeWebUrl(grp.gmailSearchUrl);
     if (grpGmailUrl) {
       const btnGrpGmail = document.createElement('button');
@@ -1082,6 +1289,18 @@ function renderGroups(): void {
           void handleOpenGmailThread(unsubUrl);
         });
         rowActions.appendChild(btnUnsub);
+      }
+
+      if (model.canSendMessage && (s.senderEmail || s.domain)) {
+        const btnArchSender = document.createElement('button');
+        btnArchSender.type = 'button';
+        btnArchSender.className = 'btn-action';
+        btnArchSender.textContent = `Archive ${s.messageCount || 1}`;
+        btnArchSender.title = 'Reversibly remove INBOX label from all emails from this sender';
+        btnArchSender.addEventListener('click', () => {
+          void handleArchiveSender(s);
+        });
+        rowActions.appendChild(btnArchSender);
       }
 
       row.appendChild(rowActions);
@@ -1437,19 +1656,158 @@ document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
   });
 });
 
+async function handleRunSelectedAutoUnsubscribes(): Promise<void> {
+  const ids = Array.from(model.selectedAutoIds);
+  if (ids.length === 0 || !model.connected || !model.canCallServerTools) return;
+  model.runningAutoUnsub = true;
+  renderAutoUnsubDeck();
+
+  try {
+    const res = await app.callServerTool({
+      name: 'inbox_zero_execute_auto_unsubscribes',
+      arguments: { ids },
+    });
+    if (res.isError) {
+      throw new Error(extractTextFromToolResult(res) || 'Auto-unsubscribe failed');
+    }
+    const sc = (res.structuredContent || {}) as {
+      succeededCount?: number;
+      fallbackCount?: number;
+    };
+    mergePayload(res.structuredContent as Record<string, unknown> | undefined);
+    const ok = sc.succeededCount ?? 0;
+    const fb = sc.fallbackCount ?? 0;
+    showToast(`Unsubscribed ${ok}${fb > 0 ? ` · ${fb} moved to manual queue` : ' ✓'}`);
+    if (fb > 0) {
+      showBanner(`${ok} auto-unsubscribed via RFC 8058; ${fb} blocked/interactive senders moved to Manual Unsubscribes below with Mailto / Chrome Assist / Block fallbacks.`, false);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showBanner(`Auto-unsubscribe error: ${msg}`, true);
+  } finally {
+    model.runningAutoUnsub = false;
+    renderAll();
+  }
+}
+
+async function handleMailtoUnsubscribe(item: ManualUnsubscribeItem, mailtoUrl: string): Promise<void> {
+  if (!model.canSendMessage) return;
+  const senderLabel = item.sender || item.domain || item.id;
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Use the Gmail plugin to unsubscribe from "${senderLabel}" via its RFC 2369 mailto target (${mailtoUrl}) — create/send the unsubscribe email (confirming if required), then mark "${item.id}" done via inbox_zero_update_unsubscribe.`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`Mailto unsubscribe requested for ${senderLabel}`);
+  } catch (err) {
+    showBanner(`Could not request mailto unsubscribe: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handleChromeAssistUnsub(item: ManualUnsubscribeItem, webUrl: string): Promise<void> {
+  if (!model.canSendMessage) return;
+  const senderLabel = item.sender || item.domain || item.id;
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Use antigravity-chrome (my live Chrome browser) to open ${webUrl} for "${senderLabel}" and click the standard Unsubscribe/Confirm button. If any CAPTCHA, bot check, or login wall appears, STOP immediately and hand off to me (never bypass CAPTCHAs). Once confirmed, mark "${item.id}" done via inbox_zero_update_unsubscribe.`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`Chrome Assist launched for ${senderLabel}`);
+  } catch (err) {
+    showBanner(`Could not start Chrome Assist: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handleArchiveGroup(grp: EmailGroup): Promise<void> {
+  if (!model.canSendMessage) return;
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Reversibly archive all inbox emails in group "${grp.label}" (category: ${grp.id}, ~${grp.messageCount} messages) by running \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/archive-gmail.mjs --category ${grp.id} --approved\` (removes INBOX label only, never deletes).`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`Archive requested for ${grp.label}`);
+  } catch (err) {
+    showBanner(`Could not request group archive: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handleArchiveSender(s: EmailGroupSender): Promise<void> {
+  if (!model.canSendMessage) return;
+  const target = s.senderEmail || (s.domain ? `@${s.domain}` : '');
+  if (!target) return;
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Reversibly archive all inbox emails from "${s.sender || target}" (${target}) by running \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/archive-gmail.mjs --sender "${target}" --approved\` (removes INBOX label only, never deletes).`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`Archive requested for ${s.sender || target}`);
+  } catch (err) {
+    showBanner(`Could not request sender archive: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handlePauseScan(): Promise<void> {
+  if (!model.connected || !model.canCallServerTools) return;
+  try {
+    const res = await app.callServerTool({
+      name: 'inbox_zero_scan_control',
+      arguments: { action: 'pause', scope: model.scanScope, batchMode: model.batchMode },
+    });
+    if (!res.isError) {
+      mergePayload(res.structuredContent as Record<string, unknown> | undefined);
+      showToast('Scan pause requested — saving checkpoint');
+    }
+  } catch (err) {
+    showBanner(`Pause failed: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
 async function handleScanAllEmails(): Promise<void> {
+  if (model.connected && model.canCallServerTools) {
+    try {
+      const ctrl = await app.callServerTool({
+        name: 'inbox_zero_scan_control',
+        arguments: { action: 'start', scope: model.scanScope, batchMode: model.batchMode },
+      });
+      if (!ctrl.isError) mergePayload(ctrl.structuredContent as Record<string, unknown> | undefined);
+    } catch {
+      // continue to sendMessage
+    }
+  }
+
   if (!model.canSendMessage) {
     showBanner('Host does not support triggering chat commands from this view — ask your assistant to run scripts/scan-all-gmail.mjs.', false);
     return;
   }
   const email = model.profile.emailAddress || 'my connected Gmail';
   const prog = model.state.scanProgress;
-  const resumeFlag = prog && Number(prog.scannedMessages || 0) > 0 && Number(prog.totalInboxMessages || 0) > Number(prog.scannedMessages || 0);
+  const scanned = Number(prog?.scannedMessages || 0);
+  const waveTarget = model.batchMode === 'wave_500' ? scanned + 500 : 0;
+  const maxFlag = waveTarget > 0 ? ` --max-messages ${waveTarget}` : '';
+  const cmd = `node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/scan-all-gmail.mjs --scope ${model.scanScope} --resume${maxFlag}`;
   const promptText = [
-    `Scan ALL emails in ${email}'s Gmail inbox, group every sender by category with direct Gmail links, and update my Neon Inbox Zero side pane:`,
-    resumeFlag
-      ? `Run \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/scan-all-gmail.mjs --resume\` to continue scanning all remaining inbox emails cleanly within Gmail rate limits and sync live progress into state.json.`
-      : `Run \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/scan-all-gmail.mjs --resume\` to scan, classify, and group all inbox emails with direct Gmail links, syncing live progress into state.json.`,
+    `Run the Neon Inbox Zero full-inbox scanner for ${email} (scope: ${model.scanScope}, mode: ${model.batchMode === 'wave_500' ? '+500 wave' : 'ALL 10,000+ emails'}):`,
+    `Execute \`${cmd}\` in the background so my side pane updates live with progress, grouped senders, direct Gmail links, one-click unsubscribes, and To-Dos.`,
   ].join('\n');
 
   try {
@@ -1461,7 +1819,7 @@ async function handleScanAllEmails(): Promise<void> {
       showBanner('Host declined starting the full inbox scan.', true);
     } else {
       setActiveTab('groups', true);
-      showToast('Full inbox scan requested in chat');
+      showToast('Live inbox scan started — updating on screen');
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1475,6 +1833,44 @@ btnScanAll.addEventListener('click', () => {
 
 btnScanAllPanel.addEventListener('click', () => {
   void handleScanAllEmails();
+});
+
+btnPauseScan.addEventListener('click', () => {
+  void handlePauseScan();
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const s = btn.dataset.scope as ScanScope | undefined;
+    if (s) {
+      model.scanScope = s;
+      renderGroups();
+    }
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-batch]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const b = btn.dataset.batch as BatchMode | undefined;
+    if (b) {
+      model.batchMode = b;
+      renderGroups();
+    }
+  });
+});
+
+btnAutoSelectAll.addEventListener('click', () => {
+  model.selectedAutoIds = new Set(getAutoUnsubscribeQueue().map((item) => item.id));
+  renderAutoUnsubDeck();
+});
+
+btnAutoSelectNone.addEventListener('click', () => {
+  model.selectedAutoIds.clear();
+  renderAutoUnsubDeck();
+});
+
+btnRunAutoUnsub.addEventListener('click', () => {
+  void handleRunSelectedAutoUnsubscribes();
 });
 
 elGroupsFilter.addEventListener('input', () => {

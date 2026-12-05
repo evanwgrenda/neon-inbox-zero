@@ -207,15 +207,37 @@
         <section id="panel-groups" class="tab-panel" role="tabpanel" aria-labelledby="tab-groups" hidden>
           <div class="progress-card scan-card">
             <div class="progress-top">
-              <span class="progress-title">Inbox Coverage</span>
+              <span class="progress-title">10k+ Inbox Control Deck</span>
               <span id="scan-progress-label" class="progress-stat">0 emails scanned</span>
             </div>
             <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="scan-progressbar">
               <div id="scan-progress-fill" class="progress-fill" style="width: 0%"></div>
             </div>
-            <div class="scan-actions-row">
+
+            <div class="control-row">
+              <span class="control-label">Scope</span>
+              <div class="pill-group" role="group" aria-label="Scan Scope">
+                <button type="button" class="scope-pill is-active" data-scope="inbox">Inbox</button>
+                <button type="button" class="scope-pill" data-scope="unread">Unread</button>
+                <button type="button" class="scope-pill" data-scope="promotions">Promos</button>
+                <button type="button" class="scope-pill" data-scope="all">All Mail</button>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <span class="control-label">Batch</span>
+              <div class="pill-group" role="group" aria-label="Batch Mode">
+                <button type="button" class="batch-pill" data-batch="wave_500">+500 Wave</button>
+                <button type="button" class="batch-pill is-active" data-batch="all">All 10k+</button>
+              </div>
+            </div>
+
+            <div class="scan-actions-row dual">
               <button id="btn-scan-all-panel" class="btn-primary btn-scan-full" type="button">
                 Scan All Inbox Emails
+              </button>
+              <button id="btn-pause-scan" class="btn-outline btn-pause" type="button" hidden>
+                Pause
               </button>
             </div>
           </div>
@@ -236,13 +258,31 @@
             <div class="empty-glow" aria-hidden="true">✦</div>
             <h2 class="empty-title">No grouped emails yet</h2>
             <p class="empty-desc">
-              Click <strong>Scan All Inbox Emails</strong> above to scan, group every sender by category, and generate direct Gmail links.
+              Pick a scope and click <strong>Scan All Inbox Emails</strong> above to scan, group every sender by category, and control bulk actions right on screen.
             </p>
           </div>
         </section>
 
-        <!-- TAB 3: MANUAL UNSUBSCRIBES -->
+        <!-- TAB 3: MANUAL UNSUBSCRIBES + ONE-CLICK AUTO DECK -->
         <section id="panel-unsubscribes" class="tab-panel" role="tabpanel" aria-labelledby="tab-unsubscribes" hidden>
+          <div id="auto-unsub-deck" class="progress-card auto-deck" hidden>
+            <div class="progress-top">
+              <span class="progress-title">One-Click Auto-Unsubscribe</span>
+              <span id="auto-deck-count" class="progress-stat">0 ready</span>
+            </div>
+            <p class="progress-sub">
+              Runs RFC 8058 POST directly from this pane. Any blocked/CAPTCHA/form sender moves automatically to the multi-tool fallback queue below.
+            </p>
+            <div class="auto-deck-toolbar">
+              <button id="btn-auto-select-all" class="btn-action" type="button">Select All</button>
+              <button id="btn-auto-select-none" class="btn-action" type="button">None</button>
+              <button id="btn-run-auto-unsub" class="btn-primary btn-run-auto" type="button">
+                Unsubscribe Selected (0)
+              </button>
+            </div>
+            <div id="auto-unsub-list" class="auto-check-list"></div>
+          </div>
+
           <div class="progress-card">
             <div class="progress-top">
               <span class="progress-title">Manual Unsubscribes</span>

@@ -24,11 +24,11 @@ Use this skill whenever the user wants to get their Gmail inbox to zero, unsubsc
      *(Uses `gmail readonly search` with `before:<epoch>` pagination + `gmail readonly stream get --format metadata`, handles Gmail's 6,000 units/min quota automatically with 62s cooldowns, groups every sender by category with direct clickable Gmail links, and syncs live progress to `state.json` after every batch.)*
    - For quick targeted lookups, keep each `gmail readonly read ... --json` call to **`--max 45`** to stay under Gmail's per-minute query quota.
    - Always enforce `profile.vipSenders`, `profile.vipDomains`, `profile.whitelistDomains`, and `profile.keepCategories`.
-3. **Approval-Gated Unsubscribe & Sync to Side Pane:**
-   - Execute automatic RFC 8058 one-click unsubscribes only when approved by the user's saved policy/confirmation.
-   - Route every sender that could **not** be automatically unsubscribed (web preference forms, login-gated pages, CAPTCHAs, HTTP errors, missing one-click headers) into `manualUnsubscribeQueue[]`.
-   - Call `inbox_zero_sync_run` so the right-hand side pane immediately updates with:
-     - **Manual Unsubscribes** click-through button list (`Open Link ↗`, `Done ✓`, `Keep`, `Block`)
-     - **Prioritized To-Dos** (`P0 Today`, `P1 This Week`, `P2 Waiting`)
+3. **5-Tier Multi-Tool Unsubscribe Ladder & On-Screen Control Deck:**
+   - **Tier 1 — Direct RFC 8058 One-Click POST:** Executed natively from the side pane (`inbox_zero_execute_auto_unsubscribes`) for user-selected senders. Any blocked (403/WAF), CAPTCHA, login-wall, or HTML form response automatically moves to `manualUnsubscribeQueue[]`.
+   - **Tier 2 — RFC 2369 `mailto:` Unsubscribe:** When a web page blocks HTTP or fails and `mailtoUrl` exists, use the connected Gmail plugin (`gmail mutate create-draft` / approved `gmail mutate send`) — zero web browser needed.
+   - **Tier 3 — Live Chrome Assist (`antigravity-chrome`):** For standard HTML confirmation forms, open the URL in the user's real live Chrome browser and click standard Unsubscribe/Confirm controls; **STOP immediately and hand off to the user (`chrome_request_handoff`) if any CAPTCHA, bot gate, or login wall appears** (never bypass CAPTCHAs).
+   - **Tier 4 — One-Click Direct Browser Link (`Open Link ↗`):** User clicks through remaining links right inside the side pane and taps `Done ✓` or `Keep`.
+   - **Tier 5 — Guaranteed Fallback (`Block & Sweep` / `archive-gmail.mjs`):** For broken unsubscribe links or cold sales with no header, run `node <plugin-root>/scripts/archive-gmail.mjs --sender "<email>" --approved` (or `--category <group> --approved`) to reversibly remove `INBOX` in chunks of 200 and record to `ledger.jsonl`.
 4. **Deliver Final To-Do List:**
    - Present the final prioritized To-Do list cleanly and offer `inbox_zero_export_todos` to write `TODOS.md` and `REPORT.html`.
