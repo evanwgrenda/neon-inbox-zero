@@ -152,18 +152,19 @@ function normalizeProfile(profile = {}) {
   return { vipSenders, vipDomains, whitelistDomains, keepCategories, aggressiveness };
 }
 
-function detectKeepCategory(combinedText, sender, keepCategories) {
+const RECEIPT_LOCALPART_RE = /^(receipts?|billing|invoices?)$/i;
+const URL_STRIP_RE = /https?:\/\/\S+/gi;
+
+function detectKeepCategory(combinedText, sender, keepCategories, looksLikePromo) {
   if (keepCategories.size === 0) return null;
 
-  const looksLikePromo = PROMO_COPY_RE.test(combinedText);
-
-  if (keepCategories.has("security") && SECURITY_RE.test(combinedText) && !looksLikePromo) {
+  if (!looksLikePromo && keepCategories.has("security") && SECURITY_RE.test(combinedText)) {
     return "security";
   }
   if (
     keepCategories.has("receipts") &&
     (RECEIPT_RE.test(combinedText) ||
-      (/^(receipts?|billing|invoices?)$/i.test(sender.localPart) && !looksLikePromo))
+      (!looksLikePromo && RECEIPT_LOCALPART_RE.test(sender.localPart)))
   ) {
     return "receipts";
   }
@@ -174,13 +175,13 @@ function detectKeepCategory(combinedText, sender, keepCategories) {
   ) {
     return "travel";
   }
-  if (keepCategories.has("banking") && BANKING_RE.test(combinedText) && !looksLikePromo) {
+  if (!looksLikePromo && keepCategories.has("banking") && BANKING_RE.test(combinedText)) {
     return "banking";
   }
   if (
+    !looksLikePromo &&
     keepCategories.has("personal_newsletters") &&
-    NEWSLETTER_RE.test(combinedText) &&
-    !looksLikePromo
+    NEWSLETTER_RE.test(combinedText)
   ) {
     return "personal_newsletters";
   }
@@ -189,8 +190,9 @@ function detectKeepCategory(combinedText, sender, keepCategories) {
 }
 
 function hasDirectQuestion(text) {
-  const withoutUrls = text.replace(/https?:\/\/\S+/gi, "");
-  return withoutUrls.includes("?");
+  if (text.indexOf("?") === -1) return false;
+  if (text.indexOf("://") === -1) return true;
+  return text.replace(URL_STRIP_RE, "").indexOf("?") !== -1;
 }
 
 function derivePriority(combinedText, isVip) {
@@ -249,26 +251,47 @@ function buildManualFailureReason(method, category, aggressiveness) {
  * @param {Record<string, any>} [profile]
  */
 export function classifyMessage(msg, profile = {}) {
+  return classifyMessageWithProfile(msg, normalizeProfile(profile));
+}
+
+function classifyMessageWithProfile(msg, normProfile) {
   const safeMsg = msg && typeof msg === "object" ? msg : {};
-  const normProfile = normalizeProfile(profile);
 
   const sender = extractSenderInfo(safeMsg.from || "");
-  const subject = String(safeMsg.subject || "").trim();
-  const bodyText = String(safeMsg.snippet || safeMsg.bodyText || safeMsg.body || safeMsg.text || "").trim();
+  const subject = typeof safeMsg.subject === "string" ? safeMsg.subject.trim() : String(safeMsg.subject || "").trim();
+  const rawBody = safeMsg.snippet || safeMsg.bodyText || safeMsg.body || safeMsg.text || "";
+  const bodyText = typeof rawBody === "string" ? rawBody.trim() : String(rawBody).trim();
   const combinedText = `${subject}\n${bodyText}`;
-  const labels = new Set(
-    (Array.isArray(safeMsg.labels) ? safeMsg.labels : []).map((l) => String(l).toUpperCase())
-  );
+
+  let hasPromoLabel = false;
+  let hasPersonalLabel = false;
+  let hasUpdatesLabel = false;
+  if (Array.isArray(safeMsg.labels)) {
+    for (let i = 0; i < safeMsg.labels.length; i += 1) {
+      const rawLabel = safeMsg.labels[i];
+      if (!rawLabel) continue;
+      const upper = typeof rawLabel === "string" ? rawLabel.toUpperCase() : String(rawLabel).toUpperCase();
+      if (upper === "CATEGORY_PROMOTIONS") hasPromoLabel = true;
+      else if (upper === "CATEGORY_PERSONAL") hasPersonalLabel = true;
+      else if (upper === "CATEGORY_UPDATES") hasUpdatesLabel = true;
+    }
+  }
 
   const headersParsed = parseListUnsubscribeHeaders(safeMsg.headers);
+  const hasPromoCopy = PROMO_COPY_RE.test(combinedText);
 
   // 1. HARD SAFETY OVERRIDES FIRST (VIP / Whitelist / Keep Categories)
   const isVipSender = Boolean(sender.email && normProfile.vipSenders.has(sender.email));
-  const isVipDomain = domainMatches(sender.domain, normProfile.vipDomains);
+  const isVipDomain = !isVipSender && domainMatches(sender.domain, normProfile.vipDomains);
   const isWhitelisted =
-    (sender.email && normProfile.whitelistDomains.has(sender.email)) ||
-    domainMatches(sender.domain, normProfile.whitelistDomains);
-  const matchedKeepCategory = detectKeepCategory(combinedText, sender, normProfile.keepCategories);
+    !isVipSender &&
+    !isVipDomain &&
+    ((sender.email && normProfile.whitelistDomains.has(sender.email)) ||
+      domainMatches(sender.domain, normProfile.whitelistDomains));
+  const matchedKeepCategory =
+    !isVipSender && !isVipDomain && !isWhitelisted
+      ? detectKeepCategory(combinedText, sender, normProfile.keepCategories, hasPromoCopy)
+      : null;
 
   let isProtected = false;
   let protectionReason = null;
@@ -293,10 +316,6 @@ export function classifyMessage(msg, profile = {}) {
   }
 
   // 2. SIGNAL EXTRACTION
-  const hasPromoLabel = labels.has("CATEGORY_PROMOTIONS");
-  const hasPersonalLabel = labels.has("CATEGORY_PERSONAL");
-  const hasUpdatesLabel = labels.has("CATEGORY_UPDATES");
-  const hasPromoCopy = PROMO_COPY_RE.test(combinedText);
   const hasMarketingSender = MARKETING_LOCALPART_RE.test(sender.localPart);
   const hasAutoSender = AUTOMATED_LOCALPART_RE.test(sender.localPart);
   const isAutoOrBulk = headersParsed.isBulk || hasAutoSender || hasUpdatesLabel;
@@ -304,15 +323,6 @@ export function classifyMessage(msg, profile = {}) {
   const explicitNoAction = EXPLICIT_NO_ACTION_RE.test(combinedText);
   const directRequest = DIRECT_REQUEST_RE.test(combinedText);
   const questionPresent = hasDirectQuestion(combinedText);
-
-  const coldSignals = [
-    COLD_BUMP_RE.test(combinedText),
-    COLD_MEETING_RE.test(combinedText),
-    COLD_OPENER_RE.test(combinedText),
-    COLD_SDR_PROP_RE.test(combinedText),
-    COLD_INFORMAL_OPTOUT_RE.test(combinedText),
-  ];
-  const coldScore = coldSignals.filter(Boolean).length;
 
   // 3. CONTENT CLASSIFICATION
   let category = "needs_review";
@@ -323,7 +333,9 @@ export function classifyMessage(msg, profile = {}) {
 
   if (isProtected) {
     // Protected messages are never unsubscribed, but may still be actionable todos (e.g., VIP flight pickup, urgent security alert).
-    const actionCue = !explicitNoAction && (directRequest || (questionPresent && (isVipSender || isVipDomain || isWhitelisted || hasPersonalLabel)));
+    const actionCue =
+      !explicitNoAction &&
+      (directRequest || (questionPresent && (isVipSender || isVipDomain || isWhitelisted || hasPersonalLabel)));
     if (actionCue) {
       category = "actionable_todo";
       todo = true;
@@ -339,7 +351,6 @@ export function classifyMessage(msg, profile = {}) {
     }
   } else {
     const hasUnsubTarget = headersParsed.method !== "none";
-    const looksLikePureNewsletter = NEWSLETTER_RE.test(combinedText) && !hasPromoCopy && !hasPromoLabel;
 
     // Conflicting signals: bulk/unsubscribe header + direct personal question/request without promo blast copy
     const conflictingHumanSignal =
@@ -352,41 +363,67 @@ export function classifyMessage(msg, profile = {}) {
       (hasPromoLabel && (hasUnsubTarget || headersParsed.isBulk || hasPromoCopy)) ||
       (hasUnsubTarget && (hasPromoCopy || hasMarketingSender || headersParsed.isBulk))
     ) {
-      if (normProfile.aggressiveness === "balanced" && looksLikePureNewsletter) {
+      const looksLikePureNewsletter =
+        normProfile.aggressiveness === "balanced" &&
+        !hasPromoCopy &&
+        !hasPromoLabel &&
+        NEWSLETTER_RE.test(combinedText);
+      if (looksLikePureNewsletter) {
         category = "needs_review";
         reason = "Balanced policy: non-selling newsletter held for review";
       } else {
         category = "sales_promo";
         reason = `Commercial/promotional message (${headersParsed.method})`;
       }
-    } else if (
-      !hasPromoLabel &&
-      (coldScore >= 2 ||
-        (COLD_INFORMAL_OPTOUT_RE.test(combinedText) && (coldScore >= 2 || hasMarketingSender || COLD_MEETING_RE.test(combinedText) || COLD_SDR_PROP_RE.test(combinedText))) ||
-        (COLD_MEETING_RE.test(combinedText) && COLD_SDR_PROP_RE.test(combinedText)))
-    ) {
-      category = "cold_sales";
-      reason = `Outbound 1:1 cold sales pitch (${coldScore} outreach signals)`;
-    } else if (!explicitNoAction && (directRequest || (!isAutoOrBulk && !hasPromoCopy && questionPresent && coldScore === 0))) {
-      category = "actionable_todo";
-      todo = true;
-      priority = derivePriority(combinedText, false);
-      nextAction = deriveNextAction(subject, bodyText);
-      reason = "Actionable human request or deadline";
-    } else if (isAutoOrBulk || FYI_COPY_RE.test(combinedText) || explicitNoAction) {
-      if (hasPromoCopy) {
-        category = "sales_promo";
-        reason = "Promotional copy without List-Unsubscribe header";
-      } else {
-        category = "fyi_automated";
-        reason = "Automated informational update (no action required)";
-      }
-    } else if (hasPromoCopy) {
-      category = "sales_promo";
-      reason = "Commercial sales/promotional content";
     } else {
-      category = "needs_review";
-      reason = "Ambiguous message — held for manual review";
+      // Evaluate 1:1 cold-sales signals only when message was not already classified as protected/bulk promo
+      let coldScore = 0;
+      let hasColdMeeting = false;
+      let hasColdSdr = false;
+      let hasColdOptout = false;
+      if (!hasPromoLabel) {
+        if (COLD_BUMP_RE.test(combinedText)) coldScore += 1;
+        hasColdMeeting = COLD_MEETING_RE.test(combinedText);
+        if (hasColdMeeting) coldScore += 1;
+        if (COLD_OPENER_RE.test(combinedText)) coldScore += 1;
+        hasColdSdr = COLD_SDR_PROP_RE.test(combinedText);
+        if (hasColdSdr) coldScore += 1;
+        hasColdOptout = COLD_INFORMAL_OPTOUT_RE.test(combinedText);
+        if (hasColdOptout) coldScore += 1;
+      }
+
+      if (
+        !hasPromoLabel &&
+        (coldScore >= 2 ||
+          (hasColdOptout && (hasMarketingSender || hasColdMeeting || hasColdSdr)) ||
+          (hasColdMeeting && hasColdSdr))
+      ) {
+        category = "cold_sales";
+        reason = `Outbound 1:1 cold sales pitch (${coldScore} outreach signals)`;
+      } else if (
+        !explicitNoAction &&
+        (directRequest || (!isAutoOrBulk && !hasPromoCopy && questionPresent && coldScore === 0))
+      ) {
+        category = "actionable_todo";
+        todo = true;
+        priority = derivePriority(combinedText, false);
+        nextAction = deriveNextAction(subject, bodyText);
+        reason = "Actionable human request or deadline";
+      } else if (isAutoOrBulk || FYI_COPY_RE.test(combinedText) || explicitNoAction) {
+        if (hasPromoCopy) {
+          category = "sales_promo";
+          reason = "Promotional copy without List-Unsubscribe header";
+        } else {
+          category = "fyi_automated";
+          reason = "Automated informational update (no action required)";
+        }
+      } else if (hasPromoCopy) {
+        category = "sales_promo";
+        reason = "Commercial sales/promotional content";
+      } else {
+        category = "needs_review";
+        reason = "Ambiguous message — held for manual review";
+      }
     }
   }
 
@@ -438,12 +475,13 @@ export function classifyMessage(msg, profile = {}) {
 export function classifyInbox(messages, profile = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const normProfile = normalizeProfile(profile);
-  const classified = list.map((msg) => classifyMessage(msg, profile));
-
-  // Safety invariant: if ANY message from a sender email is protected or actionable_todo,
-  // never put that sender email into autoCandidates or manualCandidates.
+  const len = list.length;
+  const classified = new Array(len);
   const safeSenderBlocklist = new Set();
-  for (const item of classified) {
+
+  for (let i = 0; i < len; i += 1) {
+    const item = classifyMessageWithProfile(list[i], normProfile);
+    classified[i] = item;
     if (item.senderEmail && (item.protected || item.category === "actionable_todo")) {
       safeSenderBlocklist.add(item.senderEmail);
     }
@@ -451,6 +489,8 @@ export function classifyInbox(messages, profile = {}) {
 
   const autoMap = new Map();
   const manualMap = new Map();
+  const autoThreadSets = new Map();
+  const manualThreadSets = new Map();
   const todos = [];
   const protectedItems = [];
   const uniqueSenders = new Set();
@@ -462,7 +502,8 @@ export function classifyInbox(messages, profile = {}) {
     needs_review: 0,
   };
 
-  for (const item of classified) {
+  for (let i = 0; i < len; i += 1) {
+    const item = classified[i];
     if (item.senderEmail) uniqueSenders.add(item.senderEmail);
     if (Object.hasOwn(byCategory, item.category)) {
       byCategory[item.category] += 1;
@@ -503,15 +544,21 @@ export function classifyInbox(messages, profile = {}) {
 
     if (item.canAutoUnsubscribe && item.headersParsed.preferredHttpsUrl) {
       // If sender was previously queued manually from an earlier message in the same inbox, upgrade to auto.
-      if (manualMap.has(senderKey)) {
-        const prev = manualMap.get(senderKey);
+      const prev = manualMap.get(senderKey);
+      if (prev) {
+        const tSet = manualThreadSets.get(senderKey) || new Set(prev.threadIds);
+        if (item.threadId && !tSet.has(item.threadId)) {
+          tSet.add(item.threadId);
+          prev.threadIds.push(item.threadId);
+        }
+        if (item.id) prev.messageIds.push(item.id);
         autoMap.set(senderKey, {
           id: `auto_${senderKey}`,
           sender: item.senderDisplay,
           senderEmail: item.senderEmail,
           domain: item.senderDomain,
-          messageIds: [...prev.messageIds, ...(item.id ? [item.id] : [])],
-          threadIds: [...new Set([...prev.threadIds, ...(item.threadId ? [item.threadId] : [])])],
+          messageIds: prev.messageIds,
+          threadIds: prev.threadIds,
           messageCount: prev.messageCount + 1,
           category: item.category,
           method: "rfc8058",
@@ -520,85 +567,121 @@ export function classifyInbox(messages, profile = {}) {
           sampleSubject: item.subject,
           latestDate: item.date,
         });
+        autoThreadSets.set(senderKey, tSet);
         manualMap.delete(senderKey);
-      } else if (autoMap.has(senderKey)) {
-        const existing = autoMap.get(senderKey);
-        if (item.id) existing.messageIds.push(item.id);
-        if (item.threadId && !existing.threadIds.includes(item.threadId)) {
-          existing.threadIds.push(item.threadId);
-        }
-        existing.messageCount += 1;
-        if (item.date && (!existing.latestDate || item.date > existing.latestDate)) {
-          existing.latestDate = item.date;
-          existing.sampleSubject = item.subject;
-        }
+        manualThreadSets.delete(senderKey);
       } else {
-        autoMap.set(senderKey, {
-          id: `auto_${senderKey}`,
-          sender: item.senderDisplay,
-          senderEmail: item.senderEmail,
-          domain: item.senderDomain,
-          messageIds: item.id ? [item.id] : [],
-          threadIds: item.threadId ? [item.threadId] : [],
-          messageCount: 1,
-          category: item.category,
-          method: "rfc8058",
-          unsubscribeUrl: item.headersParsed.preferredHttpsUrl,
-          mailtoUrl: item.headersParsed.preferredMailtoUrl,
-          sampleSubject: item.subject,
-          latestDate: item.date,
-        });
-      }
-    } else if (autoMap.has(senderKey)) {
-      const existing = autoMap.get(senderKey);
-      if (item.id) existing.messageIds.push(item.id);
-      if (item.threadId && !existing.threadIds.includes(item.threadId)) {
-        existing.threadIds.push(item.threadId);
-      }
-      existing.messageCount += 1;
-    } else if (manualMap.has(senderKey)) {
-      const existing = manualMap.get(senderKey);
-      if (item.id) existing.messageIds.push(item.id);
-      if (item.threadId && !existing.threadIds.includes(item.threadId)) {
-        existing.threadIds.push(item.threadId);
-      }
-      existing.messageCount += 1;
-      if (!existing.unsubscribeUrl && (item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl)) {
-        existing.unsubscribeUrl =
-          item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl;
-      }
-      if (item.date && (!existing.latestDate || item.date > existing.latestDate)) {
-        existing.latestDate = item.date;
-        existing.sampleSubject = item.subject;
+        const existing = autoMap.get(senderKey);
+        if (existing) {
+          if (item.id) existing.messageIds.push(item.id);
+          if (item.threadId) {
+            const tSet = autoThreadSets.get(senderKey);
+            if (!tSet.has(item.threadId)) {
+              tSet.add(item.threadId);
+              existing.threadIds.push(item.threadId);
+            }
+          }
+          existing.messageCount += 1;
+          if (item.date && (!existing.latestDate || item.date > existing.latestDate)) {
+            existing.latestDate = item.date;
+            existing.sampleSubject = item.subject;
+          }
+        } else {
+          const tSet = new Set();
+          const threadIds = [];
+          if (item.threadId) {
+            tSet.add(item.threadId);
+            threadIds.push(item.threadId);
+          }
+          autoThreadSets.set(senderKey, tSet);
+          autoMap.set(senderKey, {
+            id: `auto_${senderKey}`,
+            sender: item.senderDisplay,
+            senderEmail: item.senderEmail,
+            domain: item.senderDomain,
+            messageIds: item.id ? [item.id] : [],
+            threadIds,
+            messageCount: 1,
+            category: item.category,
+            method: "rfc8058",
+            unsubscribeUrl: item.headersParsed.preferredHttpsUrl,
+            mailtoUrl: item.headersParsed.preferredMailtoUrl,
+            sampleSubject: item.subject,
+            latestDate: item.date,
+          });
+        }
       }
     } else {
-      const method = item.unsubscribeMethod;
-      const unsubscribeUrl =
-        item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl || null;
-      manualMap.set(senderKey, {
-        id: `manual_${senderKey}`,
-        sender: item.senderDisplay,
-        senderEmail: item.senderEmail,
-        domain: item.senderDomain,
-        messageIds: item.id ? [item.id] : [],
-        threadIds: item.threadId ? [item.threadId] : [],
-        messageCount: 1,
-        category: item.category,
-        method,
-        unsubscribeUrl,
-        mailtoUrl: item.headersParsed.preferredMailtoUrl,
-        failureReason: buildManualFailureReason(method, item.category, normProfile.aggressiveness),
-        status: "pending",
-        sampleSubject: item.subject,
-        latestDate: item.date,
-      });
+      const existingAuto = autoMap.get(senderKey);
+      if (existingAuto) {
+        if (item.id) existingAuto.messageIds.push(item.id);
+        if (item.threadId) {
+          const tSet = autoThreadSets.get(senderKey);
+          if (!tSet.has(item.threadId)) {
+            tSet.add(item.threadId);
+            existingAuto.threadIds.push(item.threadId);
+          }
+        }
+        existingAuto.messageCount += 1;
+      } else {
+        const existingManual = manualMap.get(senderKey);
+        if (existingManual) {
+          if (item.id) existingManual.messageIds.push(item.id);
+          if (item.threadId) {
+            const tSet = manualThreadSets.get(senderKey);
+            if (!tSet.has(item.threadId)) {
+              tSet.add(item.threadId);
+              existingManual.threadIds.push(item.threadId);
+            }
+          }
+          existingManual.messageCount += 1;
+          if (!existingManual.unsubscribeUrl && (item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl)) {
+            existingManual.unsubscribeUrl =
+              item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl;
+          }
+          if (item.date && (!existingManual.latestDate || item.date > existingManual.latestDate)) {
+            existingManual.latestDate = item.date;
+            existingManual.sampleSubject = item.subject;
+          }
+        } else {
+          const method = item.unsubscribeMethod;
+          const unsubscribeUrl =
+            item.headersParsed.preferredHttpsUrl || item.headersParsed.preferredMailtoUrl || null;
+          const tSet = new Set();
+          const threadIds = [];
+          if (item.threadId) {
+            tSet.add(item.threadId);
+            threadIds.push(item.threadId);
+          }
+          manualThreadSets.set(senderKey, tSet);
+          manualMap.set(senderKey, {
+            id: `manual_${senderKey}`,
+            sender: item.senderDisplay,
+            senderEmail: item.senderEmail,
+            domain: item.senderDomain,
+            messageIds: item.id ? [item.id] : [],
+            threadIds,
+            messageCount: 1,
+            category: item.category,
+            method,
+            unsubscribeUrl,
+            mailtoUrl: item.headersParsed.preferredMailtoUrl,
+            failureReason: buildManualFailureReason(method, item.category, normProfile.aggressiveness),
+            status: "pending",
+            sampleSubject: item.subject,
+            latestDate: item.date,
+          });
+        }
+      }
     }
   }
 
   todos.sort((a, b) => {
     const rankDiff = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
     if (rankDiff !== 0) return rankDiff;
-    return String(b.date || "").localeCompare(String(a.date || ""));
+    const da = a.date ? String(a.date) : "";
+    const db = b.date ? String(b.date) : "";
+    return db < da ? -1 : db > da ? 1 : 0;
   });
 
   const autoCandidates = [...autoMap.values()];

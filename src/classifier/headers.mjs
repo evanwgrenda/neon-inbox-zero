@@ -8,17 +8,86 @@ const CONTROL_OR_SPACE_RE = /[\u0000-\u0020\u007f]/;
 const ONE_CLICK_RE = /\blist-unsubscribe\s*=\s*one-click\b/i;
 const BULK_PRECEDENCE_RE = /^(bulk|list|junk)$/i;
 
+const FOLDED_WS_RE = /\r?\n[ \t]+/g;
+const UNSAFE_UNBRACKETED_SCHEME_RE = /^(javascript|data|vbscript|http):/i;
+const AUTO_SUBMITTED_NO_RE = /^(no|false)$/i;
+
 /**
  * Unfolds RFC 5322 folded header whitespace and trims.
  * @param {unknown} raw
  * @returns {string}
  */
 function unfoldHeaderValue(raw) {
-  if (Array.isArray(raw)) {
-    return raw.map((item) => unfoldHeaderValue(item)).filter(Boolean).join(", ");
-  }
   if (raw === null || raw === undefined) return "";
-  return String(raw).replace(/\r?\n[ \t]+/g, " ").trim();
+  if (typeof raw === "string") {
+    if (raw.indexOf("\n") === -1) return raw.trim();
+    return raw.replace(FOLDED_WS_RE, " ").trim();
+  }
+  if (Array.isArray(raw)) {
+    let out = "";
+    for (let i = 0; i < raw.length; i += 1) {
+      const val = unfoldHeaderValue(raw[i]);
+      if (val) out = out ? `${out}, ${val}` : val;
+    }
+    return out;
+  }
+  const s = String(raw);
+  return s.indexOf("\n") === -1 ? s.trim() : s.replace(FOLDED_WS_RE, " ").trim();
+}
+
+function appendHeaderVal(current, rawVal) {
+  const val = unfoldHeaderValue(rawVal);
+  if (!val) return current;
+  return current ? `${current}, ${val}` : val;
+}
+
+/**
+ * Extracts the 5 relevant RFC 2369/8058 headers in a single pass over the header collection.
+ */
+function extractRelevantHeaders(headers) {
+  let listUnsub = "";
+  let listUnsubPost = "";
+  let precedence = "";
+  let autoSubmitted = "";
+  let listId = "";
+
+  if (!headers) {
+    return { listUnsub, listUnsubPost, precedence, autoSubmitted, listId };
+  }
+
+  const record = (k, v) => {
+    const len = k.length;
+    if (len === 16 && (k === "List-Unsubscribe" || k.toLowerCase() === "list-unsubscribe")) {
+      listUnsub = appendHeaderVal(listUnsub, v);
+    } else if (len === 21 && (k === "List-Unsubscribe-Post" || k.toLowerCase() === "list-unsubscribe-post")) {
+      listUnsubPost = appendHeaderVal(listUnsubPost, v);
+    } else if (len === 10 && (k === "Precedence" || k.toLowerCase() === "precedence")) {
+      precedence = appendHeaderVal(precedence, v);
+    } else if (len === 14 && (k === "Auto-Submitted" || k.toLowerCase() === "auto-submitted")) {
+      autoSubmitted = appendHeaderVal(autoSubmitted, v);
+    } else if (len === 7 && (k === "List-Id" || k.toLowerCase() === "list-id")) {
+      listId = appendHeaderVal(listId, v);
+    }
+  };
+
+  if (Array.isArray(headers)) {
+    for (let i = 0; i < headers.length; i += 1) {
+      const entry = headers[i];
+      if (entry && typeof entry.name === "string") {
+        record(entry.name, entry.value);
+      }
+    }
+  } else if (headers instanceof Map) {
+    for (const [k, v] of headers.entries()) {
+      if (typeof k === "string") record(k, v);
+    }
+  } else if (typeof headers === "object") {
+    for (const k in headers) {
+      if (Object.hasOwn(headers, k)) record(k, headers[k]);
+    }
+  }
+
+  return { listUnsub, listUnsubPost, precedence, autoSubmitted, listId };
 }
 
 /**
@@ -145,50 +214,88 @@ function classifyCandidateUri(rawCandidate, options) {
  * }}
  */
 export function parseListUnsubscribeHeaders(headers, options = {}) {
-  const listUnsub = getHeaderCaseInsensitive(headers, "List-Unsubscribe");
-  const listUnsubPost = getHeaderCaseInsensitive(headers, "List-Unsubscribe-Post");
-  const precedence = getHeaderCaseInsensitive(headers, "Precedence");
-  const autoSubmitted = getHeaderCaseInsensitive(headers, "Auto-Submitted");
-  const listId = getHeaderCaseInsensitive(headers, "List-Id");
+  const { listUnsub, listUnsubPost, precedence, autoSubmitted, listId } =
+    extractRelevantHeaders(headers);
 
   const httpsUrls = [];
   const mailtoUrls = [];
   const httpUnsafeUrls = [];
   const unsafeUrls = [];
   const rejectedUrls = [];
-  const seenHttps = new Set();
-  const seenMailto = new Set();
 
   if (listUnsub) {
-    const bracketMatches = [...listUnsub.matchAll(/<([^<>]*)>/g)];
-    for (const match of bracketMatches) {
-      const verdict = classifyCandidateUri(match[1], options);
+    let seenHttps = null;
+    let seenMailto = null;
+    const len = listUnsub.length;
+    let cursor = 0;
+    let remainder = "";
+
+    while (cursor < len) {
+      const openIdx = listUnsub.indexOf("<", cursor);
+      if (openIdx === -1) {
+        if (cursor < len) remainder += ` ${listUnsub.slice(cursor)}`;
+        break;
+      }
+      if (openIdx > cursor) {
+        remainder += ` ${listUnsub.slice(cursor, openIdx)}`;
+      }
+      const closeIdx = listUnsub.indexOf(">", openIdx + 1);
+      if (closeIdx === -1) {
+        remainder += ` ${listUnsub.slice(openIdx)}`;
+        break;
+      }
+
+      // Skip nested '<' inside an unclosed bracket by handling standard <...> tokens identically to /<([^<>]*)>/g
+      const inner = listUnsub.slice(openIdx + 1, closeIdx);
+      const nestedOpen = inner.lastIndexOf("<");
+      if (nestedOpen !== -1) {
+        remainder += ` ${listUnsub.slice(openIdx, openIdx + 1 + nestedOpen)}`;
+        cursor = openIdx + 1 + nestedOpen;
+        continue;
+      }
+
+      const verdict = classifyCandidateUri(inner, options);
       if (verdict.valid) {
-        if (verdict.kind === "https" && !seenHttps.has(verdict.url)) {
-          seenHttps.add(verdict.url);
-          httpsUrls.push(verdict.url);
+        if (verdict.kind === "https") {
+          if (httpsUrls.length === 0) {
+            httpsUrls.push(verdict.url);
+          } else {
+            if (!seenHttps) seenHttps = new Set(httpsUrls);
+            if (!seenHttps.has(verdict.url)) {
+              seenHttps.add(verdict.url);
+              httpsUrls.push(verdict.url);
+            }
+          }
         } else if (verdict.kind === "http_unsafe") {
           httpUnsafeUrls.push(verdict.url);
           unsafeUrls.push({ url: verdict.url, reason: "insecure_http_allowed" });
-        } else if (verdict.kind === "mailto" && !seenMailto.has(verdict.url)) {
-          seenMailto.add(verdict.url);
-          mailtoUrls.push(verdict.url);
+        } else if (verdict.kind === "mailto") {
+          if (mailtoUrls.length === 0) {
+            mailtoUrls.push(verdict.url);
+          } else {
+            if (!seenMailto) seenMailto = new Set(mailtoUrls);
+            if (!seenMailto.has(verdict.url)) {
+              seenMailto.add(verdict.url);
+              mailtoUrls.push(verdict.url);
+            }
+          }
         }
       } else {
         const entry = { url: verdict.url, reason: verdict.reason };
         rejectedUrls.push(entry);
         if (verdict.unsafe) unsafeUrls.push(entry);
       }
+      cursor = closeIdx + 1;
     }
 
     // Flag unbracketed non-empty tokens (outside RFC 2369 angle brackets) so unsafe schemes cannot slip past silently.
-    const remainder = listUnsub.replace(/<[^<>]*>/g, " ").replace(/,/g, " ").trim();
-    if (remainder) {
-      for (const token of remainder.split(/\s+/)) {
+    const cleanedRemainder = remainder.replace(/,/g, " ").trim();
+    if (cleanedRemainder) {
+      for (const token of cleanedRemainder.split(/\s+/)) {
         if (!token || token.startsWith("(") || token.endsWith(")")) continue;
         const entry = { url: token, reason: "unbracketed_or_malformed" };
         rejectedUrls.push(entry);
-        if (/^(javascript|data|vbscript|http):/i.test(token)) {
+        if (UNSAFE_UNBRACKETED_SCHEME_RE.test(token)) {
           unsafeUrls.push(entry);
         }
       }
@@ -196,7 +303,7 @@ export function parseListUnsubscribeHeaders(headers, options = {}) {
   }
 
   const hasOneClickPost = Boolean(
-    listUnsubPost && ONE_CLICK_RE.test(listUnsubPost) && httpsUrls.length > 0
+    listUnsubPost && httpsUrls.length > 0 && ONE_CLICK_RE.test(listUnsubPost)
   );
 
   let method = "none";
@@ -210,7 +317,7 @@ export function parseListUnsubscribeHeaders(headers, options = {}) {
     method = "mailto";
   }
 
-  const isAutoSubmitted = Boolean(autoSubmitted && !/^(no|false)$/i.test(autoSubmitted));
+  const isAutoSubmitted = Boolean(autoSubmitted && !AUTO_SUBMITTED_NO_RE.test(autoSubmitted));
   const isBulk = Boolean(
     (precedence && BULK_PRECEDENCE_RE.test(precedence)) ||
       isAutoSubmitted ||
