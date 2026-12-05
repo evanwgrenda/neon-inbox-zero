@@ -2308,11 +2308,63 @@ function scheduleServerGroupQuery(immediate = false): void {
   }
 }
 
+const PROTECTED_OR_REVIEW_CATEGORIES = new Set([
+  'actionable_todo',
+  'receipts_finance',
+  'security_accounts',
+  'needs_review',
+]);
+
+function isEligibleForBulkUnsubOrArchive(s: EmailGroupSender): boolean {
+  if (s.category && PROTECTED_OR_REVIEW_CATEGORIES.has(s.category)) {
+    return false;
+  }
+  if (s.unsubscribeMethod === 'protected_keep' || s.unsubscribeMethod === 'vip_protected') {
+    return false;
+  }
+  if (
+    s.decisionSource === 'gemini-decision-1' &&
+    (typeof s.decisionConfidence !== 'number' || s.decisionConfidence < 0.85)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function partitionSelectedSenders(requireBulkSafety: boolean): {
+  eligibleIds: string[];
+  eligibleSenders: EmailGroupSender[];
+  skippedCount: number;
+} {
+  const eligibleIds: string[] = [];
+  const eligibleSenders: EmailGroupSender[] = [];
+  let skippedCount = 0;
+
+  for (const sid of model.selectedGroupSenderIds) {
+    const sender = model.senderBySelectionId.get(sid);
+    if (requireBulkSafety && sender && !isEligibleForBulkUnsubOrArchive(sender)) {
+      skippedCount += 1;
+      continue;
+    }
+    eligibleIds.push(sid);
+    if (sender) eligibleSenders.push(sender);
+  }
+  return { eligibleIds, eligibleSenders, skippedCount };
+}
+
 async function handleBulkGroupAction(
   action: 'unsubscribe_selected' | 'whitelist_selected' | 'promote_todo'
 ): Promise<void> {
-  const senderIds = Array.from(model.selectedGroupSenderIds);
-  if (senderIds.length === 0 || !model.connected || !model.canCallServerTools) return;
+  const rawIds = Array.from(model.selectedGroupSenderIds);
+  if (rawIds.length === 0 || !model.connected || !model.canCallServerTools) return;
+
+  const { eligibleIds: senderIds, skippedCount } = partitionSelectedSenders(
+    action === 'unsubscribe_selected'
+  );
+  if (senderIds.length === 0) {
+    showBanner(`0 eligible senders (${skippedCount} protected/low-confidence skipped).`, false);
+    return;
+  }
 
   model.bulkActionRunning = true;
   renderBulkBar();
@@ -2333,15 +2385,17 @@ async function handleBulkGroupAction(
     model.selectedGroupSenderIds.clear();
     mergePayload(res.structuredContent as Record<string, unknown> | undefined);
 
+    const skippedNote = skippedCount > 0 ? ` (${skippedCount} protected/low-confidence skipped)` : '';
     if (action === 'unsubscribe_selected') {
       const ok = sc.succeededCount ?? 0;
       const fb = sc.fallbackCount ?? 0;
-      showToast(`Unsubscribed ${ok}${fb > 0 ? ` · ${fb} queued for manual unsub` : ' ✓'}`);
-      if (fb > 0) {
-        showBanner(
-          `${ok} auto-unsubscribed via RFC 8058; ${fb} senders need manual click/mailto — check the Unsubs tab.`,
-          false
-        );
+      showToast(`Unsubscribed ${ok}${fb > 0 ? ` · ${fb} manual` : ' ✓'}${skippedNote}`);
+      if (fb > 0 || skippedCount > 0) {
+        const parts: string[] = [];
+        if (ok > 0) parts.push(`${ok} auto-unsubscribed via RFC 8058`);
+        if (fb > 0) parts.push(`${fb} senders need manual click/mailto — check the Unsubs tab`);
+        if (skippedCount > 0) parts.push(`${skippedCount} protected/low-confidence skipped`);
+        showBanner(`${parts.join('; ')}.`, false);
       }
     } else if (action === 'whitelist_selected') {
       showToast(`Whitelisted ${sc.processedCount ?? senderIds.length} sender(s) ✓`);
@@ -2359,13 +2413,17 @@ async function handleBulkGroupAction(
 
 async function handleBulkArchiveSelected(): Promise<void> {
   if (!model.canSendMessage) return;
+  const { eligibleSenders, skippedCount } = partitionSelectedSenders(true);
+  if (eligibleSenders.length === 0) {
+    showBanner(`0 eligible senders to archive (${skippedCount} protected/low-confidence skipped).`, false);
+    return;
+  }
+
   const targets: string[] = [];
   const seen = new Set<string>();
   let totalEmails = 0;
 
-  for (const sid of model.selectedGroupSenderIds) {
-    const s = model.senderBySelectionId.get(sid);
-    if (!s) continue;
+  for (const s of eligibleSenders) {
     totalEmails += s.messageCount || 1;
     const target = s.senderEmail || (s.domain ? `@${s.domain}` : '');
     if (target && !seen.has(target)) {
@@ -2374,10 +2432,11 @@ async function handleBulkArchiveSelected(): Promise<void> {
     }
   }
   if (targets.length === 0) {
-    showBanner('Selected senders have no email/domain address to archive.', true);
+    showBanner('Selected eligible senders have no email/domain address to archive.', true);
     return;
   }
 
+  const skippedNote = skippedCount > 0 ? ` · ${skippedCount} protected/low-confidence skipped` : '';
   try {
     const res = await app.sendMessage({
       role: 'user',
@@ -2391,7 +2450,10 @@ async function handleBulkArchiveSelected(): Promise<void> {
     if (res?.isError) {
       showBanner('Host declined the bulk archive request.', true);
     } else {
-      showToast(`Archive requested for ${targets.length} senders (${totalEmails} emails)`);
+      showToast(`Archive requested for ${targets.length} senders (${totalEmails} emails)${skippedNote}`);
+      if (skippedCount > 0) {
+        showBanner(`${skippedCount} protected/low-confidence skipped from bulk archive.`, false);
+      }
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2430,7 +2492,10 @@ document.querySelectorAll<HTMLButtonElement>('[data-minmsgs]').forEach((btn) => 
 btnSelectSales.addEventListener('click', () => {
   let added = 0;
   for (const s of model.visibleGroupSenders) {
-    if (s.category === 'sales_promo' || s.category === 'cold_sales') {
+    if (
+      (s.category === 'sales_promo' || s.category === 'cold_sales') &&
+      isEligibleForBulkUnsubOrArchive(s)
+    ) {
       const sid = getSenderSelectionId(s);
       if (sid && !model.selectedGroupSenderIds.has(sid)) {
         model.selectedGroupSenderIds.add(sid);
@@ -2439,13 +2504,13 @@ btnSelectSales.addEventListener('click', () => {
     }
   }
   renderGroups();
-  showToast(added > 0 ? `Selected ${added} sales sender(s)` : 'All visible sales senders already selected');
+  showToast(added > 0 ? `Selected ${added} sales sender(s)` : 'No additional eligible sales senders visible');
 });
 
 btnSelect5Plus.addEventListener('click', () => {
   let added = 0;
   for (const s of model.visibleGroupSenders) {
-    if ((s.messageCount || 1) >= 5) {
+    if ((s.messageCount || 1) >= 5 && isEligibleForBulkUnsubOrArchive(s)) {
       const sid = getSenderSelectionId(s);
       if (sid && !model.selectedGroupSenderIds.has(sid)) {
         model.selectedGroupSenderIds.add(sid);
@@ -2454,7 +2519,7 @@ btnSelect5Plus.addEventListener('click', () => {
     }
   }
   renderGroups();
-  showToast(added > 0 ? `Selected ${added} high-volume sender(s)` : 'No additional 5+ msg senders visible');
+  showToast(added > 0 ? `Selected ${added} high-volume sender(s)` : 'No additional eligible 5+ msg senders visible');
 });
 
 btnSelectClear.addEventListener('click', () => {

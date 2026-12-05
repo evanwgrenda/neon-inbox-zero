@@ -79,6 +79,19 @@ test('UI bundle builds cleanly and satisfies MCP App CSP, contract, and Neon tas
   assert.ok(appTs.includes('inbox_zero_bulk_group_action'), 'ui/app.ts must call inbox_zero_bulk_group_action');
   assert.ok(appTs.includes('inbox_zero_query_groups'), 'ui/app.ts must support inbox_zero_query_groups');
 
+  // Protected & low-confidence (< 0.85) safety filter for bulk presets, unsub, and archive
+  assert.ok(
+    appTs.includes('isEligibleForBulkUnsubOrArchive'),
+    'ui/app.ts must define bulk safety filter isEligibleForBulkUnsubOrArchive'
+  );
+  assert.ok(
+    appTs.includes('protected_keep') &&
+      appTs.includes('vip_protected') &&
+      appTs.includes('0.85') &&
+      appTs.includes('protected/low-confidence skipped'),
+    'ui/app.ts must filter protected and <0.85 gemini-decision-1 senders from bulk unsub/archive/presets'
+  );
+
   // Responsive full-screen (global) wide-screen CSS breakpoint
   assert.ok(stylesCss.includes('@media (min-width: 760px)'), 'ui/styles.css must define @media (min-width: 760px) wide-screen layout');
   assert.ok(stylesCss.includes('.bulk-decision-bar'), 'ui/styles.css must style sticky .bulk-decision-bar');
