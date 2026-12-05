@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-type TabId = 'setup' | 'unsubscribes' | 'todos';
+type TabId = 'setup' | 'groups' | 'unsubscribes' | 'todos';
 type Aggressiveness = 'ruthless' | 'balanced' | 'review_first';
 type ArchiveBehavior = 'archive_after_confirm' | 'label_only';
 type UnsubStatus = 'pending' | 'done' | 'whitelisted' | 'block_requested';
@@ -33,11 +33,44 @@ interface ManualUnsubscribeItem {
   threadCount?: number;
   unsubscribeUrl?: string;
   url?: string;
+  gmailUrl?: string;
   method?: string;
   failureReason?: string;
   reason?: string;
   status?: UnsubStatus;
   sampleSubject?: string;
+}
+
+interface EmailGroupSender {
+  id?: string;
+  sender?: string;
+  senderEmail?: string;
+  domain?: string;
+  messageCount?: number;
+  unsubscribeMethod?: string;
+  unsubscribeUrl?: string | null;
+  gmailSearchUrl?: string | null;
+  latestThreadUrl?: string | null;
+  sampleSubject?: string;
+  latestDate?: string | null;
+}
+
+interface EmailGroup {
+  id: string;
+  label: string;
+  category?: string;
+  messageCount: number;
+  senderCount: number;
+  gmailSearchUrl?: string | null;
+  senders?: EmailGroupSender[];
+}
+
+interface ScanProgress {
+  status?: 'idle' | 'scanning' | 'paused_rate_limit' | 'complete';
+  scannedMessages?: number;
+  totalInboxMessages?: number;
+  oldestDate?: string | null;
+  updatedAt?: string | null;
 }
 
 interface TodoItem {
@@ -63,6 +96,8 @@ interface InboxState {
   autoUnsubscribed?: unknown[];
   manualUnsubscribeQueue?: ManualUnsubscribeItem[];
   todos?: TodoItem[];
+  emailGroups?: EmailGroup[];
+  scanProgress?: ScanProgress | null;
   archiveManifest?: unknown[];
   stats?: Record<string, unknown>;
   lastSyncedAt?: string | null;
@@ -77,6 +112,7 @@ interface AppModel {
   canCallServerTools: boolean;
   profile: InboxProfile;
   state: InboxState;
+  groupsFilter: string;
   openedIds: Set<string>;
   busyActionIds: Set<string>;
   savingProfile: boolean;
@@ -114,10 +150,13 @@ const model: AppModel = {
     autoUnsubscribed: [],
     manualUnsubscribeQueue: [],
     todos: [],
+    emailGroups: [],
+    scanProgress: null,
     archiveManifest: [],
     stats: {},
     lastSyncedAt: null,
   },
+  groupsFilter: '',
   openedIds: new Set<string>(),
   busyActionIds: new Set<string>(),
   savingProfile: false,
@@ -125,10 +164,20 @@ const model: AppModel = {
 
 // DOM References
 const elStatusPill = document.getElementById('status-pill') as HTMLElement;
+const btnScanAll = document.getElementById('btn-scan-all') as HTMLButtonElement;
 const btnRefresh = document.getElementById('btn-refresh') as HTMLButtonElement;
 const elSetupCheck = document.getElementById('setup-check') as HTMLElement;
+const elGroupsCount = document.getElementById('groups-count') as HTMLElement;
 const elUnsubCount = document.getElementById('unsub-count') as HTMLElement;
 const elTodoCount = document.getElementById('todo-count') as HTMLElement;
+
+const elScanProgressLabel = document.getElementById('scan-progress-label') as HTMLElement;
+const elScanProgressBar = document.getElementById('scan-progressbar') as HTMLElement;
+const elScanProgressFill = document.getElementById('scan-progress-fill') as HTMLElement;
+const btnScanAllPanel = document.getElementById('btn-scan-all-panel') as HTMLButtonElement;
+const elGroupsFilter = document.getElementById('groups-filter') as HTMLInputElement;
+const elGroupsList = document.getElementById('groups-list') as HTMLElement;
+const elGroupsEmpty = document.getElementById('groups-empty') as HTMLElement;
 const elBanner = document.getElementById('banner') as HTMLElement;
 const elBannerText = document.getElementById('banner-text') as HTMLElement;
 const btnBannerClose = document.getElementById('btn-banner-close') as HTMLButtonElement;
@@ -244,7 +293,12 @@ function normalizeIncomingState(payload: Record<string, unknown> | undefined): {
   if (!payload || typeof payload !== 'object') return {};
 
   const out: { tab?: TabId; profile?: InboxProfile; state?: InboxState } = {};
-  if (payload.tab === 'setup' || payload.tab === 'unsubscribes' || payload.tab === 'todos') {
+  if (
+    payload.tab === 'setup' ||
+    payload.tab === 'groups' ||
+    payload.tab === 'unsubscribes' ||
+    payload.tab === 'todos'
+  ) {
     out.tab = payload.tab;
   }
   if (payload.profile && typeof payload.profile === 'object') {
@@ -259,6 +313,7 @@ function normalizeIncomingState(payload: Record<string, unknown> | undefined): {
   const hasStateArrays =
     Array.isArray(stateSource.manualUnsubscribeQueue) ||
     Array.isArray(stateSource.todos) ||
+    Array.isArray(stateSource.emailGroups) ||
     Array.isArray(stateSource.autoUnsubscribed) ||
     typeof stateSource.lastSyncedAt === 'string' ||
     (stateSource.stats && typeof stateSource.stats === 'object');
@@ -270,6 +325,11 @@ function normalizeIncomingState(payload: Record<string, unknown> | undefined): {
         ? (stateSource.manualUnsubscribeQueue as ManualUnsubscribeItem[])
         : [],
       todos: Array.isArray(stateSource.todos) ? (stateSource.todos as TodoItem[]) : [],
+      emailGroups: Array.isArray(stateSource.emailGroups) ? (stateSource.emailGroups as EmailGroup[]) : [],
+      scanProgress:
+        stateSource.scanProgress && typeof stateSource.scanProgress === 'object'
+          ? (stateSource.scanProgress as ScanProgress)
+          : null,
       archiveManifest: Array.isArray(stateSource.archiveManifest) ? stateSource.archiveManifest : [],
       stats:
         stateSource.stats && typeof stateSource.stats === 'object'
@@ -323,7 +383,7 @@ function setActiveTab(tab: TabId, userInitiated = true): void {
     model.userPinnedTab = true;
   }
 
-  const tabs: TabId[] = ['setup', 'unsubscribes', 'todos'];
+  const tabs: TabId[] = ['setup', 'groups', 'unsubscribes', 'todos'];
   for (const id of tabs) {
     const btn = document.getElementById(`tab-${id}`) as HTMLButtonElement | null;
     const panel = document.getElementById(`panel-${id}`) as HTMLElement | null;
@@ -331,6 +391,10 @@ function setActiveTab(tab: TabId, userInitiated = true): void {
     if (btn) btn.setAttribute('aria-selected', selected ? 'true' : 'false');
     if (panel) panel.hidden = !selected;
   }
+}
+
+function getEmailGroups(): EmailGroup[] {
+  return Array.isArray(model.state.emailGroups) ? model.state.emailGroups : [];
 }
 
 function getManualQueue(): ManualUnsubscribeItem[] {
@@ -428,12 +492,26 @@ function renderChromeAndBadges(): void {
   elSetupSaveBadge.hidden = !completed;
   elSetupSaveBadge.textContent = model.savingProfile ? 'Saving…' : 'Saved ✓';
 
+  const groups = getEmailGroups();
+  elGroupsCount.textContent = String(groups.length);
+
   const pendingCount = getPendingUnsubscribes().length;
   elUnsubCount.textContent = String(pendingCount);
   elUnsubCount.classList.toggle('amber', pendingCount > 0);
 
   const openTodoCount = getOpenTodosCount();
   elTodoCount.textContent = String(openTodoCount);
+
+  const prog = model.state.scanProgress;
+  const scanned = Number(prog?.scannedMessages ?? model.state.stats?.scannedCount ?? 0);
+  const totalInbox = Number(prog?.totalInboxMessages ?? 0);
+  if (totalInbox > 0 && scanned < totalInbox) {
+    btnScanAll.textContent = 'Scan More';
+    btnScanAll.title = `Continue scanning (${scanned.toLocaleString()} of ${totalInbox.toLocaleString()} scanned)`;
+  } else {
+    btnScanAll.textContent = 'Scan All';
+    btnScanAll.title = 'Scan and group all emails in Gmail';
+  }
 
   if (model.profile.emailAddress) {
     elStatusPill.textContent = model.profile.emailAddress;
@@ -643,6 +721,25 @@ function buildUnsubCard(item: ManualUnsubscribeItem): HTMLElement {
   });
 
   actions.appendChild(btnOpen);
+
+  const senderGmailUrl =
+    getSafeWebUrl(item.gmailUrl) ||
+    (item.domain
+      ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(`in:inbox from:@${item.domain}`)}`
+      : null);
+  if (senderGmailUrl) {
+    const btnGmail = document.createElement('button');
+    btnGmail.type = 'button';
+    btnGmail.className = 'btn-action';
+    btnGmail.textContent = 'Gmail ↗';
+    btnGmail.disabled = busy || !model.canOpenLinks;
+    btnGmail.title = 'Open emails from this sender in Gmail';
+    btnGmail.addEventListener('click', () => {
+      void handleOpenGmailThread(senderGmailUrl);
+    });
+    actions.appendChild(btnGmail);
+  }
+
   actions.appendChild(btnDone);
   actions.appendChild(btnKeep);
   actions.appendChild(btnBlock);
@@ -762,7 +859,10 @@ function buildTodoCard(todo: TodoItem): HTMLElement {
     content.appendChild(noteEl);
   }
 
-  const threadWebUrl = getSafeWebUrl(todo.threadUrl ?? todo.gmailUrl ?? todo.url);
+  const synthesizedThreadUrl = todo.threadId
+    ? `https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(todo.threadId)}`
+    : null;
+  const threadWebUrl = getSafeWebUrl(todo.threadUrl ?? todo.gmailUrl ?? todo.url ?? synthesizedThreadUrl);
   if (threadWebUrl || model.canSendMessage) {
     const actions = document.createElement('div');
     actions.className = 'todo-actions';
@@ -801,8 +901,203 @@ function buildTodoCard(todo: TodoItem): HTMLElement {
   return card;
 }
 
+function renderGroups(): void {
+  const groups = getEmailGroups();
+  const prog = model.state.scanProgress;
+  const scanned = Number(prog?.scannedMessages ?? model.state.stats?.scannedCount ?? 0);
+  const totalInbox = Number(prog?.totalInboxMessages ?? 0);
+  const pct = totalInbox > 0 ? Math.min(100, Math.round((scanned / totalInbox) * 100)) : scanned > 0 ? 100 : 0;
+
+  if (totalInbox > 0) {
+    const statusSuffix =
+      prog?.status === 'complete'
+        ? ' · Complete'
+        : prog?.status === 'scanning'
+          ? ' · Scanning…'
+          : '';
+    elScanProgressLabel.textContent = `${scanned.toLocaleString()} of ${totalInbox.toLocaleString()} (${pct}%)${statusSuffix}`;
+    btnScanAllPanel.textContent =
+      scanned < totalInbox
+        ? `Continue Full Scan (${scanned.toLocaleString()} / ${totalInbox.toLocaleString()})`
+        : 'Rescan All Inbox Emails';
+  } else {
+    elScanProgressLabel.textContent =
+      scanned > 0 ? `${scanned.toLocaleString()} emails scanned` : 'Not scanned yet';
+    btnScanAllPanel.textContent = 'Scan All Inbox Emails';
+  }
+  elScanProgressBar.setAttribute('aria-valuenow', String(pct));
+  elScanProgressFill.style.width = `${pct}%`;
+
+  const query = model.groupsFilter.trim().toLowerCase();
+  elGroupsList.innerHTML = '';
+
+  if (groups.length === 0) {
+    elGroupsEmpty.hidden = false;
+    return;
+  }
+
+  let renderedGroups = 0;
+  for (let gi = 0; gi < groups.length; gi += 1) {
+    const grp = groups[gi];
+    const allSenders = Array.isArray(grp.senders) ? grp.senders : [];
+    const filteredSenders = query
+      ? allSenders.filter((s) => {
+          const hay = `${s.sender || ''} ${s.senderEmail || ''} ${s.domain || ''} ${s.sampleSubject || ''} ${grp.label || ''}`.toLowerCase();
+          return hay.includes(query);
+        })
+      : allSenders;
+
+    if (query && filteredSenders.length === 0) continue;
+    renderedGroups += 1;
+
+    const details = document.createElement('details');
+    details.className = 'group-card';
+    if (gi < 2 || Boolean(query)) details.open = true;
+
+    const summary = document.createElement('summary');
+    summary.className = 'group-summary';
+
+    const left = document.createElement('div');
+    left.className = 'group-summary-left';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'group-title';
+    titleSpan.textContent = grp.label || grp.id;
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'group-meta';
+    metaSpan.textContent = `${grp.messageCount.toLocaleString()} msg${grp.messageCount === 1 ? '' : 's'} · ${grp.senderCount} sender${grp.senderCount === 1 ? '' : 's'}`;
+    left.appendChild(titleSpan);
+    left.appendChild(metaSpan);
+
+    const right = document.createElement('div');
+    right.className = 'group-summary-right';
+    const grpGmailUrl = getSafeWebUrl(grp.gmailSearchUrl);
+    if (grpGmailUrl) {
+      const btnGrpGmail = document.createElement('button');
+      btnGrpGmail.type = 'button';
+      btnGrpGmail.className = 'btn-action open-link btn-tiny';
+      btnGrpGmail.textContent = 'Gmail ↗';
+      btnGrpGmail.disabled = !model.canOpenLinks;
+      btnGrpGmail.title = `Open ${grp.label} in Gmail`;
+      btnGrpGmail.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleOpenGmailThread(grpGmailUrl);
+      });
+      right.appendChild(btnGrpGmail);
+    }
+
+    summary.appendChild(left);
+    summary.appendChild(right);
+    details.appendChild(summary);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'group-sender-list';
+
+    for (const s of filteredSenders.slice(0, 60)) {
+      const row = document.createElement('div');
+      row.className = 'sender-row';
+
+      const top = document.createElement('div');
+      top.className = 'sender-row-top';
+      const ident = document.createElement('div');
+      ident.className = 'sender-ident';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'sender-name';
+      nameEl.textContent = s.sender || s.senderEmail || s.domain || 'Unknown';
+      const domEl = document.createElement('span');
+      domEl.className = 'sender-domain';
+      domEl.textContent = s.domain || s.senderEmail || '';
+      ident.appendChild(nameEl);
+      if (domEl.textContent) ident.appendChild(domEl);
+
+      const pills = document.createElement('div');
+      pills.className = 'sender-pills';
+      const cnt = document.createElement('span');
+      cnt.className = 'count-pill';
+      cnt.textContent = `${s.messageCount || 1}×`;
+      pills.appendChild(cnt);
+
+      if (s.unsubscribeMethod === 'rfc8058') {
+        const tag = document.createElement('span');
+        tag.className = 'method-pill amber';
+        tag.textContent = '1-Click';
+        pills.appendChild(tag);
+      } else if (s.unsubscribeMethod === 'web_form' || s.unsubscribeMethod === 'mailto') {
+        const tag = document.createElement('span');
+        tag.className = 'method-pill';
+        tag.textContent = 'Manual';
+        pills.appendChild(tag);
+      }
+
+      top.appendChild(ident);
+      top.appendChild(pills);
+      row.appendChild(top);
+
+      if (s.sampleSubject) {
+        const subj = document.createElement('div');
+        subj.className = 'sender-subject';
+        subj.textContent = s.sampleSubject;
+        subj.title = s.sampleSubject;
+        row.appendChild(subj);
+      }
+
+      const rowActions = document.createElement('div');
+      rowActions.className = 'sender-actions';
+
+      const latestUrl = getSafeWebUrl(s.latestThreadUrl);
+      if (latestUrl) {
+        const btnLatest = document.createElement('button');
+        btnLatest.type = 'button';
+        btnLatest.className = 'btn-action open-link';
+        btnLatest.textContent = 'Open in Gmail ↗';
+        btnLatest.disabled = !model.canOpenLinks;
+        btnLatest.addEventListener('click', () => {
+          void handleOpenGmailThread(latestUrl);
+        });
+        rowActions.appendChild(btnLatest);
+      }
+
+      const searchUrl = getSafeWebUrl(s.gmailSearchUrl);
+      if (searchUrl) {
+        const btnAll = document.createElement('button');
+        btnAll.type = 'button';
+        btnAll.className = 'btn-action';
+        btnAll.textContent = `All (${s.messageCount || 1}) ↗`;
+        btnAll.disabled = !model.canOpenLinks;
+        btnAll.title = 'Open all inbox emails from this sender in Gmail';
+        btnAll.addEventListener('click', () => {
+          void handleOpenGmailThread(searchUrl);
+        });
+        rowActions.appendChild(btnAll);
+      }
+
+      const unsubUrl = getSafeWebUrl(s.unsubscribeUrl);
+      if (unsubUrl && s.unsubscribeMethod !== 'protected_keep' && s.unsubscribeMethod !== 'vip_protected') {
+        const btnUnsub = document.createElement('button');
+        btnUnsub.type = 'button';
+        btnUnsub.className = 'btn-action keep';
+        btnUnsub.textContent = 'Unsub ↗';
+        btnUnsub.disabled = !model.canOpenLinks;
+        btnUnsub.addEventListener('click', () => {
+          void handleOpenGmailThread(unsubUrl);
+        });
+        rowActions.appendChild(btnUnsub);
+      }
+
+      row.appendChild(rowActions);
+      listEl.appendChild(row);
+    }
+
+    details.appendChild(listEl);
+    elGroupsList.appendChild(details);
+  }
+
+  elGroupsEmpty.hidden = renderedGroups > 0;
+}
+
 function renderAll(): void {
   renderChromeAndBadges();
+  renderGroups();
   renderManualUnsubscribes();
   renderTodos();
 }
@@ -1142,6 +1437,51 @@ document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
   });
 });
 
+async function handleScanAllEmails(): Promise<void> {
+  if (!model.canSendMessage) {
+    showBanner('Host does not support triggering chat commands from this view — ask your assistant to run scripts/scan-all-gmail.mjs.', false);
+    return;
+  }
+  const email = model.profile.emailAddress || 'my connected Gmail';
+  const prog = model.state.scanProgress;
+  const resumeFlag = prog && Number(prog.scannedMessages || 0) > 0 && Number(prog.totalInboxMessages || 0) > Number(prog.scannedMessages || 0);
+  const promptText = [
+    `Scan ALL emails in ${email}'s Gmail inbox, group every sender by category with direct Gmail links, and update my Neon Inbox Zero side pane:`,
+    resumeFlag
+      ? `Run \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/scan-all-gmail.mjs --resume\` to continue scanning all remaining inbox emails cleanly within Gmail rate limits and sync live progress into state.json.`
+      : `Run \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/scan-all-gmail.mjs --resume\` to scan, classify, and group all inbox emails with direct Gmail links, syncing live progress into state.json.`,
+  ].join('\n');
+
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: promptText }],
+    });
+    if (res?.isError) {
+      showBanner('Host declined starting the full inbox scan.', true);
+    } else {
+      setActiveTab('groups', true);
+      showToast('Full inbox scan requested in chat');
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showBanner(`Could not trigger scan: ${msg}`, true);
+  }
+}
+
+btnScanAll.addEventListener('click', () => {
+  void handleScanAllEmails();
+});
+
+btnScanAllPanel.addEventListener('click', () => {
+  void handleScanAllEmails();
+});
+
+elGroupsFilter.addEventListener('input', () => {
+  model.groupsFilter = elGroupsFilter.value;
+  renderGroups();
+});
+
 btnRefresh.addEventListener('click', () => {
   void fetchLiveState(false);
 });
@@ -1173,7 +1513,10 @@ btnExportTodos.addEventListener('click', () => {
 // Register MCP App handlers BEFORE connect() so no initial notification is missed.
 app.ontoolinput = (params) => {
   const args = params?.arguments as Record<string, unknown> | undefined;
-  if (args && (args.tab === 'setup' || args.tab === 'unsubscribes' || args.tab === 'todos')) {
+  if (
+    args &&
+    (args.tab === 'setup' || args.tab === 'groups' || args.tab === 'unsubscribes' || args.tab === 'todos')
+  ) {
     setActiveTab(args.tab, false);
   }
 };

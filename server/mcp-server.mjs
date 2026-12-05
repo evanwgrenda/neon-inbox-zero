@@ -20,7 +20,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 export const UI_RESOURCE_URI = 'ui://inbox-zero/app.html';
 export const UI_RESOURCE_MIME = 'text/html;profile=mcp-app';
 const UNSAFE_URL_SCHEME_RE = /^\s*(javascript|data|vbscript):/i;
-const VALID_TABS = new Set(['setup', 'unsubscribes', 'todos']);
+const VALID_TABS = new Set(['setup', 'groups', 'unsubscribes', 'todos']);
 const VALID_AGGRESSIVENESS_SET = new Set(VALID_AGGRESSIVENESS);
 const VALID_UNSUBSCRIBE_STATUS_SET = new Set(VALID_UNSUBSCRIBE_STATUSES);
 const VALID_TODO_STATUS_SET = new Set(VALID_TODO_STATUSES);
@@ -106,6 +106,8 @@ function validateManualQueueItem(item, index) {
   if (urlErr) return urlErr;
   const unsubUrlErr = checkSafeNullableUrl(item.unsubscribeUrl, `manualUnsubscribeQueue.${index}.unsubscribeUrl`);
   if (unsubUrlErr) return unsubUrlErr;
+  const gmailUrlErr = checkSafeNullableUrl(item.gmailUrl, `manualUnsubscribeQueue.${index}.gmailUrl`);
+  if (gmailUrlErr) return gmailUrlErr;
   if (item.status !== undefined && !VALID_UNSUBSCRIBE_STATUS_SET.has(item.status)) {
     return `manualUnsubscribeQueue.${index}.status: invalid enum value`;
   }
@@ -133,6 +135,8 @@ const SYNC_ALLOWED_KEYS = new Set([
   'autoUnsubscribed',
   'manualUnsubscribeQueue',
   'todos',
+  'emailGroups',
+  'scanProgress',
   'archiveManifest',
   'stats',
   'lastSyncedAt',
@@ -179,6 +183,37 @@ function validateSyncRun(args) {
         return { ok: false, error: `Invalid arguments: archiveManifest.${i}: expected string or object` };
       }
     }
+  }
+  if (args.emailGroups !== undefined) {
+    if (!Array.isArray(args.emailGroups)) {
+      return { ok: false, error: 'Invalid arguments: emailGroups: expected array' };
+    }
+    for (let i = 0; i < args.emailGroups.length; i += 1) {
+      const grp = args.emailGroups[i];
+      if (!isPlainObject(grp)) {
+        return { ok: false, error: `Invalid arguments: emailGroups.${i}: expected object` };
+      }
+      const gUrlErr = checkSafeNullableUrl(grp.gmailSearchUrl, `emailGroups.${i}.gmailSearchUrl`);
+      if (gUrlErr) return { ok: false, error: `Invalid arguments: ${gUrlErr}` };
+      if (grp.senders !== undefined) {
+        if (!Array.isArray(grp.senders)) {
+          return { ok: false, error: `Invalid arguments: emailGroups.${i}.senders: expected array` };
+        }
+        for (let j = 0; j < grp.senders.length; j += 1) {
+          const s = grp.senders[j];
+          if (!isPlainObject(s)) {
+            return { ok: false, error: `Invalid arguments: emailGroups.${i}.senders.${j}: expected object` };
+          }
+          for (const f of ['gmailSearchUrl', 'latestThreadUrl', 'unsubscribeUrl']) {
+            const err = checkSafeNullableUrl(s[f], `emailGroups.${i}.senders.${j}.${f}`);
+            if (err) return { ok: false, error: `Invalid arguments: ${err}` };
+          }
+        }
+      }
+    }
+  }
+  if (args.scanProgress !== undefined && args.scanProgress !== null && !isPlainObject(args.scanProgress)) {
+    return { ok: false, error: 'Invalid arguments: scanProgress: expected object or null' };
   }
   if (args.stats !== undefined && !isPlainObject(args.stats)) {
     return { ok: false, error: 'Invalid arguments: stats: expected object' };
@@ -248,7 +283,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         tab: {
           type: 'string',
-          enum: ['setup', 'unsubscribes', 'todos'],
+          enum: ['setup', 'groups', 'unsubscribes', 'todos'],
           description: 'Optional initial tab to focus.',
         },
       },
@@ -277,6 +312,8 @@ const TOOL_DEFINITIONS = [
         autoUnsubscribed: { type: 'array', items: { type: 'object' } },
         manualUnsubscribeQueue: { type: 'array', items: { type: 'object' } },
         todos: { type: 'array', items: { type: 'object' } },
+        emailGroups: { type: 'array', items: { type: 'object' } },
+        scanProgress: { type: 'object' },
         archiveManifest: { type: 'array' },
         stats: { type: 'object' },
         lastSyncedAt: { type: 'string' },

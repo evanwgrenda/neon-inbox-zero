@@ -19,12 +19,17 @@
             <span id="status-pill" class="status-pill">Ready</span>
           </div>
         </div>
-        <button id="btn-refresh" class="icon-btn" type="button" title="Refresh state from disk" aria-label="Refresh state">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
-            <path d="M13.5 2.5v2.75h-2.75" />
-          </svg>
-        </button>
+        <div class="header-actions">
+          <button id="btn-scan-all" class="btn-scan-pill" type="button" title="Scan and group all emails in Gmail">
+            Scan All
+          </button>
+          <button id="btn-refresh" class="icon-btn" type="button" title="Refresh state from disk" aria-label="Refresh state">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+              <path d="M13.5 2.5v2.75h-2.75" />
+            </svg>
+          </button>
+        </div>
       </header>
 
       <nav class="tab-rail" role="tablist" aria-label="Inbox Zero Sections">
@@ -41,6 +46,18 @@
           <span id="setup-check" class="tab-badge check" hidden>✓</span>
         </button>
         <button
+          id="tab-groups"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-groups"
+          data-tab="groups"
+        >
+          <span>Groups</span>
+          <span id="groups-count" class="tab-badge">0</span>
+        </button>
+        <button
           id="tab-unsubscribes"
           class="tab-btn"
           type="button"
@@ -49,7 +66,7 @@
           aria-controls="panel-unsubscribes"
           data-tab="unsubscribes"
         >
-          <span>Manual Unsubscribes</span>
+          <span>Unsubs</span>
           <span id="unsub-count" class="tab-badge amber">0</span>
         </button>
         <button
@@ -186,11 +203,49 @@
           </form>
         </section>
 
-        <!-- TAB 2: MANUAL UNSUBSCRIBES -->
+        <!-- TAB 2: EMAIL GROUPS (ALL INBOX EMAILS) -->
+        <section id="panel-groups" class="tab-panel" role="tabpanel" aria-labelledby="tab-groups" hidden>
+          <div class="progress-card scan-card">
+            <div class="progress-top">
+              <span class="progress-title">Inbox Coverage</span>
+              <span id="scan-progress-label" class="progress-stat">0 emails scanned</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="scan-progressbar">
+              <div id="scan-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="scan-actions-row">
+              <button id="btn-scan-all-panel" class="btn-primary btn-scan-full" type="button">
+                Scan All Inbox Emails
+              </button>
+            </div>
+          </div>
+
+          <div class="search-row">
+            <input
+              id="groups-filter"
+              class="text-input search-input"
+              type="search"
+              placeholder="Filter senders, domains, or subjects…"
+              aria-label="Filter grouped emails"
+            />
+          </div>
+
+          <div id="groups-list" class="card-stack"></div>
+
+          <div id="groups-empty" class="empty-card" hidden>
+            <div class="empty-glow" aria-hidden="true">✦</div>
+            <h2 class="empty-title">No grouped emails yet</h2>
+            <p class="empty-desc">
+              Click <strong>Scan All Inbox Emails</strong> above to scan, group every sender by category, and generate direct Gmail links.
+            </p>
+          </div>
+        </section>
+
+        <!-- TAB 3: MANUAL UNSUBSCRIBES -->
         <section id="panel-unsubscribes" class="tab-panel" role="tabpanel" aria-labelledby="tab-unsubscribes" hidden>
           <div class="progress-card">
             <div class="progress-top">
-              <span class="progress-title">Click-Through Queue</span>
+              <span class="progress-title">Manual Unsubscribes</span>
               <span id="unsub-progress-label" class="progress-stat">0 of 0 cleared</span>
             </div>
             <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="unsub-progressbar">

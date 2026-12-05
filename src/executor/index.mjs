@@ -261,6 +261,12 @@ function normalizeCandidateBase(item, idx, fallbackPrefix = 'item') {
     method,
     category: String(item.category || 'sales_promo'),
     sampleSubject,
+    gmailUrl:
+      typeof item.gmailUrl === 'string' && item.gmailUrl
+        ? item.gmailUrl
+        : domain && domain !== 'unknown'
+          ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(`in:inbox from:@${domain}`)}`
+          : null,
   };
 }
 
@@ -274,6 +280,7 @@ function toManualQueueEntry(base, unsubscribeUrl, failureReason, status = 'pendi
     domain: base.domain,
     messageCount: base.messageCount,
     unsubscribeUrl: unsubscribeUrl ?? null,
+    gmailUrl: base.gmailUrl ?? null,
     method: base.method,
     failureReason: String(failureReason || 'Requires manual confirmation'),
     status: safeStatus,

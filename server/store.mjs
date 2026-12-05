@@ -35,6 +35,8 @@ export function createDefaultState() {
     autoUnsubscribed: [],
     manualUnsubscribeQueue: [],
     todos: [],
+    emailGroups: [],
+    scanProgress: null,
     archiveManifest: [],
     stats: {
       scannedCount: 0,
@@ -204,6 +206,11 @@ function normalizeState(raw) {
       ? merged.manualUnsubscribeQueue
       : defaults.manualUnsubscribeQueue,
     todos: Array.isArray(merged.todos) ? merged.todos : defaults.todos,
+    emailGroups: Array.isArray(merged.emailGroups) ? merged.emailGroups : defaults.emailGroups,
+    scanProgress:
+      merged.scanProgress && typeof merged.scanProgress === 'object' && !Array.isArray(merged.scanProgress)
+        ? merged.scanProgress
+        : defaults.scanProgress,
     archiveManifest: Array.isArray(merged.archiveManifest) ? merged.archiveManifest : defaults.archiveManifest,
     lastSyncedAt:
       typeof merged.lastSyncedAt === 'string' && merged.lastSyncedAt.trim() ? merged.lastSyncedAt.trim() : null,
@@ -376,6 +383,12 @@ export function createStore(dataDir) {
       const archiveManifest =
         payload.archiveManifest !== undefined ? payload.archiveManifest : existing.archiveManifest;
 
+      const emailGroups =
+        payload.emailGroups !== undefined ? payload.emailGroups : existing.emailGroups || [];
+
+      const scanProgress =
+        payload.scanProgress !== undefined ? payload.scanProgress : existing.scanProgress || null;
+
       const lastSyncedAt =
         typeof payload.lastSyncedAt === 'string' && payload.lastSyncedAt.trim()
           ? payload.lastSyncedAt.trim()
@@ -386,6 +399,8 @@ export function createStore(dataDir) {
         autoUnsubscribed,
         manualUnsubscribeQueue,
         todos,
+        emailGroups,
+        scanProgress,
         archiveManifest,
         lastSyncedAt,
       };

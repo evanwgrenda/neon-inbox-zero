@@ -16,11 +16,14 @@ Use this skill whenever the user wants to get their Gmail inbox to zero, unsubsc
 1. **Open the Right-Hand Side Pane First:**
    - Call `open_inbox_zero` (accepts `{}`) so the user sees the **Inbox Zero** side pane.
    - If `profile.completedAt` is missing, let the user complete the one-time onboarding questionnaire in the side pane (`Setup` tab) and click **Save Preferences & Scan Inbox**.
-2. **Read-Only Inbox Triage (Zero Live Mutations First):**
-   - Read inbox threads using the user's connected Gmail plugin/account while enforcing `profile.vipSenders`, `profile.vipDomains`, `profile.whitelistDomains`, and `profile.keepCategories`.
-   - **Gmail Rate-Limit Pacing:** Keep each `gmail readonly read ... --json` call to **`--max 45`** (never `--max 100+` back-to-back) to stay safely under Gmail's `totalQueryCostPerMinutePerUser` (6,000 units/min) quota.
-   - Classify each sender/thread into `sales_promo`, `cold_sales`, `fyi_automated`, `actionable_todo`, or `needs_review`.
-   - Inspect `List-Unsubscribe` and `List-Unsubscribe-Post` headers to classify unsubscribe eligibility (`rfc8058`, `mailto`, `web_form`, or `none`).
+2. **Full-Inbox Read-Only Scan & Grouping (Zero Live Mutations First):**
+   - When the user clicks **Scan All** / **Scan All Inbox Emails** in the right-hand side pane (or asks to scan & group all their emails), run the bundled checkpoint-resumable scanner:
+     ```bash
+     node <plugin-root>/scripts/scan-all-gmail.mjs --resume
+     ```
+     *(Uses `gmail readonly search` with `before:<epoch>` pagination + `gmail readonly stream get --format metadata`, handles Gmail's 6,000 units/min quota automatically with 62s cooldowns, groups every sender by category with direct clickable Gmail links, and syncs live progress to `state.json` after every batch.)*
+   - For quick targeted lookups, keep each `gmail readonly read ... --json` call to **`--max 45`** to stay under Gmail's per-minute query quota.
+   - Always enforce `profile.vipSenders`, `profile.vipDomains`, `profile.whitelistDomains`, and `profile.keepCategories`.
 3. **Approval-Gated Unsubscribe & Sync to Side Pane:**
    - Execute automatic RFC 8058 one-click unsubscribes only when approved by the user's saved policy/confirmation.
    - Route every sender that could **not** be automatically unsubscribed (web preference forms, login-gated pages, CAPTCHAs, HTTP errors, missing one-click headers) into `manualUnsubscribeQueue[]`.

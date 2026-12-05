@@ -1,6 +1,7 @@
 import { parseListUnsubscribeHeaders } from "./headers.mjs";
+import { buildEmailGroups, buildGmailSenderSearchUrl, buildGmailThreadUrl } from "./groups.mjs";
 
-export { parseListUnsubscribeHeaders };
+export { parseListUnsubscribeHeaders, buildEmailGroups, buildGmailSenderSearchUrl, buildGmailThreadUrl };
 
 export const DEFAULT_KEEP_CATEGORIES = ["receipts", "travel", "security", "banking"];
 
@@ -563,6 +564,7 @@ export function classifyInbox(messages, profile = {}) {
               ? "P1 This Week"
               : "P2 Waiting",
         nextAction: item.nextAction || item.subject,
+        threadUrl: buildGmailThreadUrl(item.threadId, item.id) || undefined,
         status: "open",
         protected: item.protected,
       });
@@ -596,6 +598,7 @@ export function classifyInbox(messages, profile = {}) {
           method: "rfc8058",
           unsubscribeUrl: item.headersParsed.preferredHttpsUrl,
           mailtoUrl: item.headersParsed.preferredMailtoUrl,
+          gmailUrl: buildGmailSenderSearchUrl(item.senderEmail, item.senderDomain),
           sampleSubject: item.subject,
           latestDate: item.date,
         });
@@ -698,6 +701,7 @@ export function classifyInbox(messages, profile = {}) {
             method,
             unsubscribeUrl,
             mailtoUrl: item.headersParsed.preferredMailtoUrl,
+            gmailUrl: buildGmailSenderSearchUrl(item.senderEmail, item.senderDomain),
             failureReason: buildManualFailureReason(method, item.category, normProfile.aggressiveness),
             status: "pending",
             sampleSubject: item.subject,
