@@ -76,10 +76,18 @@ test('UI bundle builds cleanly and satisfies MCP App CSP, contract, and Neon tas
   assert.ok(appTs.includes('inbox_zero_update_unsubscribe'), 'ui/app.ts must call inbox_zero_update_unsubscribe');
   assert.ok(appTs.includes('inbox_zero_toggle_todo'), 'ui/app.ts must call inbox_zero_toggle_todo');
   assert.ok(appTs.includes('inbox_zero_export_todos'), 'ui/app.ts must call inbox_zero_export_todos');
+  assert.ok(appTs.includes('inbox_zero_bulk_group_action'), 'ui/app.ts must call inbox_zero_bulk_group_action');
+  assert.ok(appTs.includes('inbox_zero_query_groups'), 'ui/app.ts must support inbox_zero_query_groups');
 
-  // Contains all 3 tabs and required action labels in bundled HTML
+  // Responsive full-screen (global) wide-screen CSS breakpoint
+  assert.ok(stylesCss.includes('@media (min-width: 760px)'), 'ui/styles.css must define @media (min-width: 760px) wide-screen layout');
+  assert.ok(stylesCss.includes('.bulk-decision-bar'), 'ui/styles.css must style sticky .bulk-decision-bar');
+  assert.ok(stylesCss.includes('.kpi-strip'), 'ui/styles.css must style .kpi-strip');
+
+  // Contains all tabs, Groups Command Center controls, and required action labels in bundled HTML
   for (const expectedText of [
     'Setup',
+    'Groups',
     'Manual Unsubscribes',
     'To-Dos',
     'Save Preferences &amp; Scan Inbox',
@@ -93,6 +101,22 @@ test('UI bundle builds cleanly and satisfies MCP App CSP, contract, and Neon tas
     'Open in Gmail ↗',
     'Draft Reply',
     'Export TODOS.md',
+    'Scanned / Inbox',
+    'Unique Senders',
+    'One-Click Ready',
+    'Manual Needed',
+    'Open To-Dos',
+    'By Category',
+    'Top Volume',
+    'Unsub Method',
+    'AI Confidence',
+    'Select All Sales',
+    'Select 5+ Msgs',
+    'bulk-decision-bar',
+    'Unsubscribe Selected (0)',
+    'Archive All (0)',
+    'Keep / Whitelist',
+    'Make To-Do',
   ]) {
     assert.ok(html.includes(expectedText), `dist/app.html must contain "${expectedText}"`);
   }

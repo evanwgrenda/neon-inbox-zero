@@ -7,6 +7,8 @@ import {
 type TabId = 'setup' | 'groups' | 'unsubscribes' | 'todos';
 type ScanScope = 'inbox' | 'unread' | 'promotions' | 'all';
 type BatchMode = 'wave_500' | 'all';
+type GroupByMode = 'category' | 'volume' | 'unsub_method' | 'confidence';
+type MinMessagesFilter = 1 | 5 | 20;
 type Aggressiveness = 'ruthless' | 'balanced' | 'review_first';
 type ArchiveBehavior = 'archive_after_confirm' | 'label_only';
 type UnsubStatus = 'pending' | 'done' | 'whitelisted' | 'block_requested';
@@ -61,12 +63,18 @@ interface EmailGroupSender {
   senderEmail?: string;
   domain?: string;
   messageCount?: number;
+  volumeTier?: 'top_20plus' | 'medium_5_to_19' | 'low_1_to_4';
+  category?: string;
   unsubscribeMethod?: string;
   unsubscribeUrl?: string | null;
+  mailtoUrl?: string | null;
   gmailSearchUrl?: string | null;
   latestThreadUrl?: string | null;
   sampleSubject?: string;
   latestDate?: string | null;
+  decisionConfidence?: number | null;
+  decisionSource?: 'gemini-decision-1' | 'deterministic' | string;
+  sampleMessageIds?: string[];
 }
 
 interface EmailGroup {
@@ -130,11 +138,23 @@ interface AppModel {
   profile: InboxProfile;
   state: InboxState;
   groupsFilter: string;
+  groupBy: GroupByMode;
+  minMessages: MinMessagesFilter;
   scanScope: ScanScope;
   batchMode: BatchMode;
   selectedAutoIds: Set<string>;
   autoSelectionInitialized: boolean;
   runningAutoUnsub: boolean;
+  selectedGroupSenderIds: Set<string>;
+  senderBySelectionId: Map<string, EmailGroupSender>;
+  visibleGroupSenders: EmailGroupSender[];
+  openGroupIds: Set<string>;
+  groupsOpenInitialized: boolean;
+  expandedGroupSenders: Set<string>;
+  bulkActionRunning: boolean;
+  queryGroupsSupported: boolean;
+  queriedGroupsCache: { key: string; groups: EmailGroup[] } | null;
+  querySeq: number;
   openedIds: Set<string>;
   busyActionIds: Set<string>;
   savingProfile: boolean;
@@ -180,11 +200,23 @@ const model: AppModel = {
     lastSyncedAt: null,
   },
   groupsFilter: '',
+  groupBy: 'category',
+  minMessages: 1,
   scanScope: 'inbox',
   batchMode: 'all',
   selectedAutoIds: new Set<string>(),
   autoSelectionInitialized: false,
   runningAutoUnsub: false,
+  selectedGroupSenderIds: new Set<string>(),
+  senderBySelectionId: new Map<string, EmailGroupSender>(),
+  visibleGroupSenders: [],
+  openGroupIds: new Set<string>(),
+  groupsOpenInitialized: false,
+  expandedGroupSenders: new Set<string>(),
+  bulkActionRunning: false,
+  queryGroupsSupported: true,
+  queriedGroupsCache: null,
+  querySeq: 0,
   openedIds: new Set<string>(),
   busyActionIds: new Set<string>(),
   savingProfile: false,
@@ -207,6 +239,23 @@ const btnPauseScan = document.getElementById('btn-pause-scan') as HTMLButtonElem
 const elGroupsFilter = document.getElementById('groups-filter') as HTMLInputElement;
 const elGroupsList = document.getElementById('groups-list') as HTMLElement;
 const elGroupsEmpty = document.getElementById('groups-empty') as HTMLElement;
+
+const elKpiScannedVal = document.getElementById('kpi-scanned-val') as HTMLElement;
+const elKpiSendersVal = document.getElementById('kpi-senders-val') as HTMLElement;
+const elKpiOneClickVal = document.getElementById('kpi-oneclick-val') as HTMLElement;
+const elKpiManualVal = document.getElementById('kpi-manual-val') as HTMLElement;
+const elKpiTodosVal = document.getElementById('kpi-todos-val') as HTMLElement;
+
+const btnSelectSales = document.getElementById('btn-select-sales') as HTMLButtonElement;
+const btnSelect5Plus = document.getElementById('btn-select-5plus') as HTMLButtonElement;
+const btnSelectClear = document.getElementById('btn-select-clear') as HTMLButtonElement;
+
+const elBulkDecisionBar = document.getElementById('bulk-decision-bar') as HTMLElement;
+const elBulkSummary = document.getElementById('bulk-selection-summary') as HTMLElement;
+const btnBulkUnsubscribe = document.getElementById('btn-bulk-unsubscribe') as HTMLButtonElement;
+const btnBulkArchive = document.getElementById('btn-bulk-archive') as HTMLButtonElement;
+const btnBulkWhitelist = document.getElementById('btn-bulk-whitelist') as HTMLButtonElement;
+const btnBulkTodo = document.getElementById('btn-bulk-todo') as HTMLButtonElement;
 
 const elAutoUnsubDeck = document.getElementById('auto-unsub-deck') as HTMLElement;
 const elAutoDeckCount = document.getElementById('auto-deck-count') as HTMLElement;
@@ -390,6 +439,8 @@ function mergePayload(payload: Record<string, unknown> | undefined): void {
   }
   if (parsed.state) {
     model.state = { ...model.state, ...parsed.state };
+    model.queriedGroupsCache = null;
+    rebuildSenderIndex();
     const autoQueue = getAutoUnsubscribeQueue();
     if (!model.autoSelectionInitialized && autoQueue.length > 0) {
       model.selectedAutoIds = new Set(autoQueue.map((item) => item.id));
@@ -419,6 +470,10 @@ function mergePayload(payload: Record<string, unknown> | undefined): void {
 function chooseDefaultTab(): void {
   if (!model.profile.completedAt) {
     setActiveTab('setup', false);
+    return;
+  }
+  if (getEmailGroups().length > 0) {
+    setActiveTab('groups', false);
     return;
   }
   const pendingManual = getPendingUnsubscribes().length;
@@ -1078,12 +1133,240 @@ function buildTodoCard(todo: TodoItem): HTMLElement {
   return card;
 }
 
+function getSenderSelectionId(s: EmailGroupSender): string {
+  return (s.id || s.senderEmail || s.domain || s.sender || '').trim();
+}
+
+function rebuildSenderIndex(): void {
+  const nextMap = new Map<string, EmailGroupSender>();
+  for (const grp of getEmailGroups()) {
+    const grpCat = grp.category || grp.id;
+    for (const s of grp.senders ?? []) {
+      const sid = getSenderSelectionId(s);
+      if (!sid) continue;
+      if (!nextMap.has(sid)) {
+        nextMap.set(sid, s.category ? s : { ...s, category: grpCat });
+      }
+    }
+  }
+  model.senderBySelectionId = nextMap;
+  for (const sid of Array.from(model.selectedGroupSenderIds)) {
+    if (!nextMap.has(sid)) {
+      model.selectedGroupSenderIds.delete(sid);
+    }
+  }
+}
+
+function getQueryCacheKey(): string {
+  return `${model.groupBy}|${model.minMessages}|${model.groupsFilter.trim().toLowerCase()}`;
+}
+
+function groupSendersLocally(
+  rawGroups: EmailGroup[],
+  mode: GroupByMode,
+  minMessages: MinMessagesFilter,
+  query: string
+): EmailGroup[] {
+  const q = query.trim().toLowerCase();
+  const matchesFilter = (s: EmailGroupSender, groupLabel = ''): boolean => {
+    if ((s.messageCount || 1) < minMessages) return false;
+    if (!q) return true;
+    const hay = `${s.sender || ''} ${s.senderEmail || ''} ${s.domain || ''} ${s.sampleSubject || ''} ${groupLabel}`.toLowerCase();
+    return hay.includes(q);
+  };
+
+  if (mode === 'category') {
+    const out: EmailGroup[] = [];
+    for (const grp of rawGroups) {
+      const grpCat = grp.category || grp.id;
+      const allSenders = Array.isArray(grp.senders) ? grp.senders : [];
+      const filtered = allSenders
+        .map((s) => (s.category ? s : { ...s, category: grpCat }))
+        .filter((s) => matchesFilter(s, grp.label || grp.id));
+      if ((q || minMessages > 1) && filtered.length === 0) continue;
+      const msgCount = q || minMessages > 1
+        ? filtered.reduce((acc, s) => acc + (s.messageCount || 1), 0)
+        : grp.messageCount;
+      const sndCount = q || minMessages > 1 ? filtered.length : grp.senderCount;
+      out.push({
+        ...grp,
+        messageCount: msgCount,
+        senderCount: sndCount,
+        senders: filtered,
+      });
+    }
+    return out;
+  }
+
+  // Deduplicate senders across groups before re-bucketing by volume / unsub_method / confidence
+  const uniqueSenders: EmailGroupSender[] = [];
+  const seen = new Set<string>();
+  for (const grp of rawGroups) {
+    const grpCat = grp.category || grp.id;
+    for (const s of grp.senders ?? []) {
+      const sid = getSenderSelectionId(s);
+      if (!sid || seen.has(sid)) continue;
+      seen.add(sid);
+      const normalized = s.category ? s : { ...s, category: grpCat };
+      if (matchesFilter(normalized, grp.label || grp.id)) {
+        uniqueSenders.push(normalized);
+      }
+    }
+  }
+
+  type BucketSpec = { id: string; label: string; category: string; gmailSearchUrl?: string | null };
+  const specsByMode: Record<Exclude<GroupByMode, 'category'>, BucketSpec[]> = {
+    volume: [
+      { id: 'volume_20plus', label: 'Top Offenders (20+ msgs)', category: 'volume_20plus' },
+      { id: 'volume_5_to_19', label: 'High Volume (5–19 msgs)', category: 'volume_5_to_19' },
+      { id: 'volume_1_to_4', label: 'Low Volume (1–4 msgs)', category: 'volume_1_to_4' },
+    ],
+    unsub_method: [
+      { id: 'rfc8058', label: 'One-Click Auto-Unsub (RFC 8058)', category: 'rfc8058' },
+      { id: 'manual', label: 'Manual Click / Mailto Needed', category: 'manual' },
+      { id: 'protected', label: 'Protected / Keep', category: 'protected' },
+      { id: 'none', label: 'No Unsub Header', category: 'none' },
+    ],
+    confidence: [
+      { id: 'high_confidence', label: 'High Confidence (>=85%)', category: 'high_confidence' },
+      { id: 'low_confidence', label: 'Needs Review (<85%)', category: 'low_confidence' },
+      { id: 'deterministic', label: 'Deterministic Rules', category: 'deterministic' },
+    ],
+  };
+
+  const buckets = new Map<string, { spec: BucketSpec; senders: EmailGroupSender[]; messageCount: number }>();
+  for (const spec of specsByMode[mode]) {
+    buckets.set(spec.id, { spec, senders: [], messageCount: 0 });
+  }
+
+  for (const s of uniqueSenders) {
+    const count = s.messageCount || 1;
+    let bucketId: string;
+    if (mode === 'volume') {
+      bucketId = count >= 20 ? 'volume_20plus' : count >= 5 ? 'volume_5_to_19' : 'volume_1_to_4';
+    } else if (mode === 'unsub_method') {
+      if (s.unsubscribeMethod === 'rfc8058') bucketId = 'rfc8058';
+      else if (s.unsubscribeMethod === 'protected_keep' || s.unsubscribeMethod === 'vip_protected') bucketId = 'protected';
+      else if (
+        s.unsubscribeMethod === 'web_form' ||
+        s.unsubscribeMethod === 'mailto' ||
+        Boolean(s.unsubscribeUrl || s.mailtoUrl)
+      ) {
+        bucketId = 'manual';
+      } else {
+        bucketId = 'none';
+      }
+    } else {
+      if (s.decisionSource === 'gemini-decision-1') {
+        bucketId = typeof s.decisionConfidence === 'number' && s.decisionConfidence >= 0.85
+          ? 'high_confidence'
+          : 'low_confidence';
+      } else {
+        bucketId = 'deterministic';
+      }
+    }
+    const target = buckets.get(bucketId)!;
+    target.senders.push(s);
+    target.messageCount += count;
+  }
+
+  const out: EmailGroup[] = [];
+  for (const entry of buckets.values()) {
+    if (entry.senders.length === 0) continue;
+    entry.senders.sort((a, b) => (b.messageCount || 1) - (a.messageCount || 1));
+    out.push({
+      id: entry.spec.id,
+      label: entry.spec.label,
+      category: entry.spec.category,
+      messageCount: entry.messageCount,
+      senderCount: entry.senders.length,
+      gmailSearchUrl: entry.spec.gmailSearchUrl ?? null,
+      senders: entry.senders,
+    });
+  }
+  return out;
+}
+
+function renderGroupsKpis(rawGroups: EmailGroup[], scanned: number, totalInbox: number): void {
+  elKpiScannedVal.textContent =
+    totalInbox > 0 ? `${scanned.toLocaleString()} / ${totalInbox.toLocaleString()}` : scanned.toLocaleString();
+
+  const seenSenders = new Set<string>();
+  let rfc8058Count = 0;
+  let manualCount = 0;
+  let fallbackSenderSum = 0;
+
+  for (const grp of rawGroups) {
+    const senders = grp.senders ?? [];
+    fallbackSenderSum += Math.max(grp.senderCount || 0, senders.length);
+    for (const s of senders) {
+      const sid = getSenderSelectionId(s);
+      if (!sid || seenSenders.has(sid)) continue;
+      seenSenders.add(sid);
+      if (s.unsubscribeMethod === 'rfc8058') {
+        rfc8058Count += 1;
+      } else if (
+        s.unsubscribeMethod === 'web_form' ||
+        s.unsubscribeMethod === 'mailto' ||
+        ((s.unsubscribeUrl || s.mailtoUrl) &&
+          s.unsubscribeMethod !== 'protected_keep' &&
+          s.unsubscribeMethod !== 'vip_protected')
+      ) {
+        manualCount += 1;
+      }
+    }
+  }
+
+  const uniqueSendersTotal = seenSenders.size > 0 ? Math.max(seenSenders.size, fallbackSenderSum) : 0;
+  const autoReady = getAutoUnsubscribeQueue().length || rfc8058Count;
+  const manualNeeded = getPendingUnsubscribes().length || manualCount;
+  const openTodos = getOpenTodosCount();
+
+  elKpiSendersVal.textContent = uniqueSendersTotal.toLocaleString();
+  elKpiOneClickVal.textContent = autoReady.toLocaleString();
+  elKpiManualVal.textContent = manualNeeded.toLocaleString();
+  elKpiTodosVal.textContent = openTodos.toLocaleString();
+}
+
+function renderBulkBar(): void {
+  const selectedSenders: EmailGroupSender[] = [];
+  for (const sid of model.selectedGroupSenderIds) {
+    const sender = model.senderBySelectionId.get(sid);
+    if (sender) selectedSenders.push(sender);
+  }
+
+  const count = selectedSenders.length;
+  if (count === 0) {
+    elBulkDecisionBar.hidden = true;
+    return;
+  }
+
+  const totalEmails = selectedSenders.reduce((sum, s) => sum + (s.messageCount || 1), 0);
+  elBulkDecisionBar.hidden = false;
+  elBulkSummary.textContent = `Selected: ${count} sender${count === 1 ? '' : 's'} · ${totalEmails.toLocaleString()} email${totalEmails === 1 ? '' : 's'}`;
+  btnBulkUnsubscribe.textContent = model.bulkActionRunning
+    ? `Unsubscribing (${count})…`
+    : `Unsubscribe Selected (${count})`;
+  btnBulkArchive.textContent = `Archive All (${totalEmails.toLocaleString()})`;
+
+  btnBulkUnsubscribe.disabled = model.bulkActionRunning || !model.connected || !model.canCallServerTools;
+  btnBulkArchive.disabled = model.bulkActionRunning || !model.canSendMessage;
+  btnBulkWhitelist.disabled = model.bulkActionRunning || !model.connected || !model.canCallServerTools;
+  btnBulkTodo.disabled = model.bulkActionRunning || !model.connected || !model.canCallServerTools;
+}
+
 function renderGroups(): void {
-  const groups = getEmailGroups();
+  const rawGroups = getEmailGroups();
+  if (model.senderBySelectionId.size === 0 && rawGroups.length > 0) {
+    rebuildSenderIndex();
+  }
+
   const prog = model.state.scanProgress;
   const scanned = Number(prog?.scannedMessages ?? model.state.stats?.scannedCount ?? 0);
   const totalInbox = Number(prog?.totalInboxMessages ?? 0);
   const pct = totalInbox > 0 ? Math.min(100, Math.round((scanned / totalInbox) * 100)) : scanned > 0 ? 100 : 0;
+
+  renderGroupsKpis(rawGroups, scanned, totalInbox);
 
   const isRunning = prog?.status === 'scanning' || prog?.status === 'paused_rate_limit';
   btnPauseScan.hidden = !isRunning;
@@ -1093,6 +1376,12 @@ function renderGroups(): void {
   });
   document.querySelectorAll<HTMLButtonElement>('[data-batch]').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.batch === model.batchMode);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-groupby]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.groupby === model.groupBy);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-minmsgs]').forEach((b) => {
+    b.classList.toggle('is-active', Number(b.dataset.minmsgs) === model.minMessages);
   });
 
   if (totalInbox > 0) {
@@ -1124,32 +1413,81 @@ function renderGroups(): void {
 
   const query = model.groupsFilter.trim().toLowerCase();
   elGroupsList.innerHTML = '';
+  model.visibleGroupSenders = [];
 
-  if (groups.length === 0) {
+  if (rawGroups.length === 0) {
     elGroupsEmpty.hidden = false;
+    renderBulkBar();
     return;
   }
 
-  let renderedGroups = 0;
-  for (let gi = 0; gi < groups.length; gi += 1) {
-    const grp = groups[gi];
-    const allSenders = Array.isArray(grp.senders) ? grp.senders : [];
-    const filteredSenders = query
-      ? allSenders.filter((s) => {
-          const hay = `${s.sender || ''} ${s.senderEmail || ''} ${s.domain || ''} ${s.sampleSubject || ''} ${grp.label || ''}`.toLowerCase();
-          return hay.includes(query);
-        })
-      : allSenders;
+  const cacheKey = getQueryCacheKey();
+  const displayGroups =
+    model.queriedGroupsCache && model.queriedGroupsCache.key === cacheKey
+      ? model.queriedGroupsCache.groups
+      : groupSendersLocally(rawGroups, model.groupBy, model.minMessages, query);
 
-    if (query && filteredSenders.length === 0) continue;
+  if (!model.groupsOpenInitialized && displayGroups.length > 0) {
+    for (let i = 0; i < Math.min(2, displayGroups.length); i += 1) {
+      model.openGroupIds.add(displayGroups[i].id);
+    }
+    model.groupsOpenInitialized = true;
+  }
+
+  let renderedGroups = 0;
+  for (let gi = 0; gi < displayGroups.length; gi += 1) {
+    const grp = displayGroups[gi];
+    const grpCat = grp.category || grp.id;
+    const filteredSenders = (Array.isArray(grp.senders) ? grp.senders : []).map((s) =>
+      s.category ? s : { ...s, category: grpCat }
+    );
+
+    for (const s of filteredSenders) {
+      const sid = getSenderSelectionId(s);
+      if (sid && !model.senderBySelectionId.has(sid)) {
+        model.senderBySelectionId.set(sid, s);
+      }
+      model.visibleGroupSenders.push(s);
+    }
+
     renderedGroups += 1;
 
     const details = document.createElement('details');
     details.className = 'group-card';
-    if (gi < 2 || Boolean(query)) details.open = true;
+    const isExpanded =
+      Boolean(query) ||
+      model.groupBy !== 'category' ||
+      model.openGroupIds.has(grp.id);
+    if (isExpanded) details.open = true;
+    details.addEventListener('toggle', () => {
+      if (details.open) model.openGroupIds.add(grp.id);
+      else model.openGroupIds.delete(grp.id);
+    });
 
     const summary = document.createElement('summary');
     summary.className = 'group-summary';
+
+    const visibleIds = filteredSenders.map((s) => getSenderSelectionId(s)).filter(Boolean);
+    const selectedInGroup = visibleIds.filter((id) => model.selectedGroupSenderIds.has(id)).length;
+
+    const grpCheckbox = document.createElement('input');
+    grpCheckbox.type = 'checkbox';
+    grpCheckbox.className = 'group-select-checkbox';
+    grpCheckbox.setAttribute('aria-label', `Select all senders in ${grp.label || grp.id}`);
+    grpCheckbox.checked = visibleIds.length > 0 && selectedInGroup === visibleIds.length;
+    grpCheckbox.indeterminate = selectedInGroup > 0 && selectedInGroup < visibleIds.length;
+    grpCheckbox.disabled = visibleIds.length === 0;
+    grpCheckbox.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+    grpCheckbox.addEventListener('change', () => {
+      if (grpCheckbox.checked) {
+        for (const id of visibleIds) model.selectedGroupSenderIds.add(id);
+      } else {
+        for (const id of visibleIds) model.selectedGroupSenderIds.delete(id);
+      }
+      renderGroups();
+    });
 
     const left = document.createElement('div');
     left.className = 'group-summary-left';
@@ -1164,7 +1502,7 @@ function renderGroups(): void {
 
     const right = document.createElement('div');
     right.className = 'group-summary-right';
-    if (model.canSendMessage && grp.id !== 'actionable_todo' && grp.id !== 'receipts_finance' && grp.id !== 'security_accounts') {
+    if (model.canSendMessage && grp.id !== 'actionable_todo' && grp.id !== 'receipts_finance' && grp.id !== 'security_accounts' && model.groupBy === 'category') {
       const btnArchiveGrp = document.createElement('button');
       btnArchiveGrp.type = 'button';
       btnArchiveGrp.className = 'btn-action btn-tiny';
@@ -1193,6 +1531,7 @@ function renderGroups(): void {
       right.appendChild(btnGrpGmail);
     }
 
+    summary.appendChild(grpCheckbox);
     summary.appendChild(left);
     summary.appendChild(right);
     details.appendChild(summary);
@@ -1200,12 +1539,32 @@ function renderGroups(): void {
     const listEl = document.createElement('div');
     listEl.className = 'group-sender-list';
 
-    for (const s of filteredSenders.slice(0, 60)) {
+    const showAllSenders = model.expandedGroupSenders.has(grp.id);
+    const renderLimit = showAllSenders ? filteredSenders.length : 80;
+
+    for (const s of filteredSenders.slice(0, renderLimit)) {
+      const sid = getSenderSelectionId(s);
+      const isSelected = Boolean(sid) && model.selectedGroupSenderIds.has(sid);
+
       const row = document.createElement('div');
-      row.className = 'sender-row';
+      row.className = `sender-row${isSelected ? ' is-selected' : ''}`;
 
       const top = document.createElement('div');
       top.className = 'sender-row-top';
+
+      const senderCheck = document.createElement('input');
+      senderCheck.type = 'checkbox';
+      senderCheck.className = 'sender-select-checkbox';
+      senderCheck.checked = isSelected;
+      senderCheck.disabled = !sid;
+      senderCheck.setAttribute('aria-label', `Select ${s.sender || s.senderEmail || s.domain || 'sender'}`);
+      senderCheck.addEventListener('change', () => {
+        if (!sid) return;
+        if (senderCheck.checked) model.selectedGroupSenderIds.add(sid);
+        else model.selectedGroupSenderIds.delete(sid);
+        renderGroups();
+      });
+
       const ident = document.createElement('div');
       ident.className = 'sender-ident';
       const nameEl = document.createElement('span');
@@ -1224,6 +1583,13 @@ function renderGroups(): void {
       cnt.textContent = `${s.messageCount || 1}×`;
       pills.appendChild(cnt);
 
+      if (s.decisionSource === 'gemini-decision-1' && typeof s.decisionConfidence === 'number') {
+        const confPill = document.createElement('span');
+        confPill.className = `confidence-pill${s.decisionConfidence >= 0.85 ? ' is-high' : ''}`;
+        confPill.textContent = `${Math.round(s.decisionConfidence * 100)}% AI`;
+        pills.appendChild(confPill);
+      }
+
       if (s.unsubscribeMethod === 'rfc8058') {
         const tag = document.createElement('span');
         tag.className = 'method-pill amber';
@@ -1236,6 +1602,7 @@ function renderGroups(): void {
         pills.appendChild(tag);
       }
 
+      top.appendChild(senderCheck);
       top.appendChild(ident);
       top.appendChild(pills);
       row.appendChild(top);
@@ -1307,11 +1674,24 @@ function renderGroups(): void {
       listEl.appendChild(row);
     }
 
+    if (filteredSenders.length > renderLimit) {
+      const btnMore = document.createElement('button');
+      btnMore.type = 'button';
+      btnMore.className = 'btn-show-more';
+      btnMore.textContent = `Show all ${filteredSenders.length} senders`;
+      btnMore.addEventListener('click', () => {
+        model.expandedGroupSenders.add(grp.id);
+        renderGroups();
+      });
+      listEl.appendChild(btnMore);
+    }
+
     details.appendChild(listEl);
     elGroupsList.appendChild(details);
   }
 
   elGroupsEmpty.hidden = renderedGroups > 0;
+  renderBulkBar();
 }
 
 function renderAll(): void {
@@ -1873,9 +2253,229 @@ btnRunAutoUnsub.addEventListener('click', () => {
   void handleRunSelectedAutoUnsubscribes();
 });
 
+let queryGroupsTimer: number | null = null;
+function scheduleServerGroupQuery(immediate = false): void {
+  if (queryGroupsTimer !== null) {
+    window.clearTimeout(queryGroupsTimer);
+    queryGroupsTimer = null;
+  }
+  if (!model.connected || !model.canCallServerTools || !model.queryGroupsSupported) return;
+  if (getEmailGroups().length === 0) return;
+
+  const run = async () => {
+    const cacheKey = getQueryCacheKey();
+    const reqSeq = ++model.querySeq;
+    try {
+      const args: Record<string, unknown> = {
+        groupBy: model.groupBy,
+        minMessages: model.minMessages,
+        offset: 0,
+        limit: 250,
+      };
+      const trimmed = model.groupsFilter.trim();
+      if (trimmed) args.filter = trimmed;
+
+      const res = await app.callServerTool({
+        name: 'inbox_zero_query_groups',
+        arguments: args,
+      });
+      if (res.isError) {
+        const errMsg = extractTextFromToolResult(res).toLowerCase();
+        if (errMsg.includes('unknown') || errMsg.includes('not found')) {
+          model.queryGroupsSupported = false;
+        }
+        return;
+      }
+      const sc = res.structuredContent as { groups?: EmailGroup[] } | undefined;
+      if (reqSeq === model.querySeq && Array.isArray(sc?.groups)) {
+        model.queriedGroupsCache = { key: cacheKey, groups: sc.groups };
+        renderGroups();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (msg.includes('unknown') || msg.includes('not found')) {
+        model.queryGroupsSupported = false;
+      }
+    }
+  };
+
+  if (immediate) {
+    void run();
+  } else {
+    queryGroupsTimer = window.setTimeout(() => {
+      void run();
+    }, 180);
+  }
+}
+
+async function handleBulkGroupAction(
+  action: 'unsubscribe_selected' | 'whitelist_selected' | 'promote_todo'
+): Promise<void> {
+  const senderIds = Array.from(model.selectedGroupSenderIds);
+  if (senderIds.length === 0 || !model.connected || !model.canCallServerTools) return;
+
+  model.bulkActionRunning = true;
+  renderBulkBar();
+
+  try {
+    const res = await app.callServerTool({
+      name: 'inbox_zero_bulk_group_action',
+      arguments: { action, senderIds },
+    });
+    if (res.isError) {
+      throw new Error(extractTextFromToolResult(res) || 'Bulk action failed');
+    }
+    const sc = (res.structuredContent || {}) as {
+      processedCount?: number;
+      succeededCount?: number;
+      fallbackCount?: number;
+    };
+    model.selectedGroupSenderIds.clear();
+    mergePayload(res.structuredContent as Record<string, unknown> | undefined);
+
+    if (action === 'unsubscribe_selected') {
+      const ok = sc.succeededCount ?? 0;
+      const fb = sc.fallbackCount ?? 0;
+      showToast(`Unsubscribed ${ok}${fb > 0 ? ` · ${fb} queued for manual unsub` : ' ✓'}`);
+      if (fb > 0) {
+        showBanner(
+          `${ok} auto-unsubscribed via RFC 8058; ${fb} senders need manual click/mailto — check the Unsubs tab.`,
+          false
+        );
+      }
+    } else if (action === 'whitelist_selected') {
+      showToast(`Whitelisted ${sc.processedCount ?? senderIds.length} sender(s) ✓`);
+    } else {
+      showToast(`Promoted ${sc.processedCount ?? senderIds.length} sender(s) to To-Dos ✓`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showBanner(`Bulk action failed: ${msg}`, true);
+  } finally {
+    model.bulkActionRunning = false;
+    renderBulkBar();
+  }
+}
+
+async function handleBulkArchiveSelected(): Promise<void> {
+  if (!model.canSendMessage) return;
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  let totalEmails = 0;
+
+  for (const sid of model.selectedGroupSenderIds) {
+    const s = model.senderBySelectionId.get(sid);
+    if (!s) continue;
+    totalEmails += s.messageCount || 1;
+    const target = s.senderEmail || (s.domain ? `@${s.domain}` : '');
+    if (target && !seen.has(target)) {
+      seen.add(target);
+      targets.push(target);
+    }
+  }
+  if (targets.length === 0) {
+    showBanner('Selected senders have no email/domain address to archive.', true);
+    return;
+  }
+
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Reversibly archive all inbox emails from the ${targets.length} selected senders (~${totalEmails} messages) by running \`node /Users/volpicel/AGY/drops/neon-inbox-zero/scripts/archive-gmail.mjs --senders "${targets.join(',')}" --approved\` (removes INBOX label only, never deletes).`,
+        },
+      ],
+    });
+    if (res?.isError) {
+      showBanner('Host declined the bulk archive request.', true);
+    } else {
+      showToast(`Archive requested for ${targets.length} senders (${totalEmails} emails)`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showBanner(`Could not request bulk archive: ${msg}`, true);
+  }
+}
+
 elGroupsFilter.addEventListener('input', () => {
   model.groupsFilter = elGroupsFilter.value;
   renderGroups();
+  scheduleServerGroupQuery(false);
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-groupby]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.groupby as GroupByMode | undefined;
+    if (mode && mode !== model.groupBy) {
+      model.groupBy = mode;
+      renderGroups();
+      scheduleServerGroupQuery(true);
+    }
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-minmsgs]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const min = Number(btn.dataset.minmsgs) as MinMessagesFilter;
+    if ((min === 1 || min === 5 || min === 20) && min !== model.minMessages) {
+      model.minMessages = min;
+      renderGroups();
+      scheduleServerGroupQuery(true);
+    }
+  });
+});
+
+btnSelectSales.addEventListener('click', () => {
+  let added = 0;
+  for (const s of model.visibleGroupSenders) {
+    if (s.category === 'sales_promo' || s.category === 'cold_sales') {
+      const sid = getSenderSelectionId(s);
+      if (sid && !model.selectedGroupSenderIds.has(sid)) {
+        model.selectedGroupSenderIds.add(sid);
+        added += 1;
+      }
+    }
+  }
+  renderGroups();
+  showToast(added > 0 ? `Selected ${added} sales sender(s)` : 'All visible sales senders already selected');
+});
+
+btnSelect5Plus.addEventListener('click', () => {
+  let added = 0;
+  for (const s of model.visibleGroupSenders) {
+    if ((s.messageCount || 1) >= 5) {
+      const sid = getSenderSelectionId(s);
+      if (sid && !model.selectedGroupSenderIds.has(sid)) {
+        model.selectedGroupSenderIds.add(sid);
+        added += 1;
+      }
+    }
+  }
+  renderGroups();
+  showToast(added > 0 ? `Selected ${added} high-volume sender(s)` : 'No additional 5+ msg senders visible');
+});
+
+btnSelectClear.addEventListener('click', () => {
+  model.selectedGroupSenderIds.clear();
+  renderGroups();
+});
+
+btnBulkUnsubscribe.addEventListener('click', () => {
+  void handleBulkGroupAction('unsubscribe_selected');
+});
+
+btnBulkArchive.addEventListener('click', () => {
+  void handleBulkArchiveSelected();
+});
+
+btnBulkWhitelist.addEventListener('click', () => {
+  void handleBulkGroupAction('whitelist_selected');
+});
+
+btnBulkTodo.addEventListener('click', () => {
+  void handleBulkGroupAction('promote_todo');
 });
 
 btnRefresh.addEventListener('click', () => {

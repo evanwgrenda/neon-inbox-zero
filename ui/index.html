@@ -205,6 +205,29 @@
 
         <!-- TAB 2: EMAIL GROUPS (ALL INBOX EMAILS) -->
         <section id="panel-groups" class="tab-panel" role="tabpanel" aria-labelledby="tab-groups" hidden>
+          <div id="groups-kpi-strip" class="kpi-strip" aria-label="Inbox Overview Metrics">
+            <div class="kpi-card">
+              <span class="kpi-label">Scanned / Inbox</span>
+              <span id="kpi-scanned-val" class="kpi-value">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Unique Senders</span>
+              <span id="kpi-senders-val" class="kpi-value">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">One-Click Ready</span>
+              <span id="kpi-oneclick-val" class="kpi-value is-amber">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Manual Needed</span>
+              <span id="kpi-manual-val" class="kpi-value">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Open To-Dos</span>
+              <span id="kpi-todos-val" class="kpi-value">0</span>
+            </div>
+          </div>
+
           <div class="progress-card scan-card">
             <div class="progress-top">
               <span class="progress-title">10k+ Inbox Control Deck</span>
@@ -214,21 +237,23 @@
               <div id="scan-progress-fill" class="progress-fill" style="width: 0%"></div>
             </div>
 
-            <div class="control-row">
-              <span class="control-label">Scope</span>
-              <div class="pill-group" role="group" aria-label="Scan Scope">
-                <button type="button" class="scope-pill is-active" data-scope="inbox">Inbox</button>
-                <button type="button" class="scope-pill" data-scope="unread">Unread</button>
-                <button type="button" class="scope-pill" data-scope="promotions">Promos</button>
-                <button type="button" class="scope-pill" data-scope="all">All Mail</button>
+            <div class="scan-controls-grid">
+              <div class="control-row">
+                <span class="control-label">Scope</span>
+                <div class="pill-group" role="group" aria-label="Scan Scope">
+                  <button type="button" class="scope-pill is-active" data-scope="inbox">Inbox</button>
+                  <button type="button" class="scope-pill" data-scope="unread">Unread</button>
+                  <button type="button" class="scope-pill" data-scope="promotions">Promos</button>
+                  <button type="button" class="scope-pill" data-scope="all">All Mail</button>
+                </div>
               </div>
-            </div>
 
-            <div class="control-row">
-              <span class="control-label">Batch</span>
-              <div class="pill-group" role="group" aria-label="Batch Mode">
-                <button type="button" class="batch-pill" data-batch="wave_500">+500 Wave</button>
-                <button type="button" class="batch-pill is-active" data-batch="all">All 10k+</button>
+              <div class="control-row">
+                <span class="control-label">Batch</span>
+                <div class="pill-group" role="group" aria-label="Batch Mode">
+                  <button type="button" class="batch-pill" data-batch="wave_500">+500 Wave</button>
+                  <button type="button" class="batch-pill is-active" data-batch="all">All 10k+</button>
+                </div>
               </div>
             </div>
 
@@ -242,17 +267,49 @@
             </div>
           </div>
 
-          <div class="search-row">
-            <input
-              id="groups-filter"
-              class="text-input search-input"
-              type="search"
-              placeholder="Filter senders, domains, or subjects…"
-              aria-label="Filter grouped emails"
-            />
+          <div id="groups-command-bar" class="command-bar">
+            <div class="search-row">
+              <input
+                id="groups-filter"
+                class="text-input search-input"
+                type="search"
+                placeholder="Filter senders, domains, or subjects…"
+                aria-label="Filter grouped emails"
+              />
+            </div>
+
+            <div class="filter-bar-rows">
+              <div class="control-row">
+                <span class="control-label">Group By</span>
+                <div class="pill-group" role="group" aria-label="Group By">
+                  <button type="button" class="groupby-pill is-active" data-groupby="category">By Category</button>
+                  <button type="button" class="groupby-pill" data-groupby="volume">Top Volume</button>
+                  <button type="button" class="groupby-pill" data-groupby="unsub_method">Unsub Method</button>
+                  <button type="button" class="groupby-pill" data-groupby="confidence">AI Confidence</button>
+                </div>
+              </div>
+
+              <div class="control-row">
+                <span class="control-label">Volume</span>
+                <div class="pill-group" role="group" aria-label="Minimum Messages">
+                  <button type="button" class="minmsgs-pill is-active" data-minmsgs="1">All</button>
+                  <button type="button" class="minmsgs-pill" data-minmsgs="5">5+</button>
+                  <button type="button" class="minmsgs-pill" data-minmsgs="20">20+</button>
+                </div>
+              </div>
+
+              <div class="control-row">
+                <span class="control-label">Quick Select</span>
+                <div class="pill-group" role="group" aria-label="Quick Select">
+                  <button id="btn-select-sales" type="button" class="preset-btn">Select All Sales</button>
+                  <button id="btn-select-5plus" type="button" class="preset-btn">Select 5+ Msgs</button>
+                  <button id="btn-select-clear" type="button" class="preset-btn">Clear</button>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div id="groups-list" class="card-stack"></div>
+          <div id="groups-list" class="groups-grid"></div>
 
           <div id="groups-empty" class="empty-card" hidden>
             <div class="empty-glow" aria-hidden="true">✦</div>
@@ -260,6 +317,26 @@
             <p class="empty-desc">
               Pick a scope and click <strong>Scan All Inbox Emails</strong> above to scan, group every sender by category, and control bulk actions right on screen.
             </p>
+          </div>
+
+          <div id="bulk-decision-bar" class="bulk-decision-bar" role="region" aria-label="Bulk Decisions" hidden>
+            <div class="bulk-summary-row">
+              <span id="bulk-selection-summary" class="bulk-selection-summary">Selected: 0 senders · 0 emails</span>
+            </div>
+            <div class="bulk-actions">
+              <button id="btn-bulk-unsubscribe" type="button" class="btn-primary btn-bulk">
+                Unsubscribe Selected (0)
+              </button>
+              <button id="btn-bulk-archive" type="button" class="btn-action btn-bulk">
+                Archive All (0)
+              </button>
+              <button id="btn-bulk-whitelist" type="button" class="btn-action keep btn-bulk">
+                Keep / Whitelist
+              </button>
+              <button id="btn-bulk-todo" type="button" class="btn-action open-link btn-bulk">
+                Make To-Do
+              </button>
+            </div>
           </div>
         </section>
 
