@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { z } from 'zod';
 import {
   VALID_AGGRESSIVENESS,
+  VALID_TODO_PRIORITIES,
   VALID_TODO_STATUSES,
   VALID_UNSUBSCRIBE_STATUSES,
   atomicWriteFile,
@@ -20,106 +20,222 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 export const UI_RESOURCE_URI = 'ui://inbox-zero/app.html';
 export const UI_RESOURCE_MIME = 'text/html;profile=mcp-app';
 const UNSAFE_URL_SCHEME_RE = /^\s*(javascript|data|vbscript):/i;
+const VALID_TABS = new Set(['setup', 'unsubscribes', 'todos']);
+const VALID_AGGRESSIVENESS_SET = new Set(VALID_AGGRESSIVENESS);
+const VALID_UNSUBSCRIBE_STATUS_SET = new Set(VALID_UNSUBSCRIBE_STATUSES);
+const VALID_TODO_STATUS_SET = new Set(VALID_TODO_STATUSES);
+const VALID_TODO_PRIORITY_SET = new Set(VALID_TODO_PRIORITIES);
 
-const OpenInboxZeroSchema = z
-  .object({
-    tab: z.enum(['setup', 'unsubscribes', 'todos']).optional(),
-  })
-  .strict();
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
-const SaveProfileSchema = z
-  .object({
-    version: z.number().int().optional(),
-    emailAddress: z.string().optional(),
-    aggressiveness: z.enum(VALID_AGGRESSIVENESS).optional(),
-    vipSenders: z.array(z.string()).optional(),
-    vipDomains: z.array(z.string()).optional(),
-    keepCategories: z.array(z.string()).optional(),
-    unsubscribeTargets: z.array(z.string()).optional(),
-    archiveBehavior: z.string().optional(),
-    todoBuckets: z.array(z.string()).optional(),
-    whitelistDomains: z.array(z.string()).optional(),
-    completedAt: z.string().nullable().optional(),
-  })
-  .passthrough();
+function checkUnknownKeys(obj, allowedKeys) {
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) {
+      return `${key}: Unrecognized key`;
+    }
+  }
+  return null;
+}
 
-const SafeUrlString = z
-  .string()
-  .refine((val) => !UNSAFE_URL_SCHEME_RE.test(val), {
-    message: 'Unsafe URL scheme is not allowed',
-  });
+function isStringArray(value) {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (typeof value[i] !== 'string') return false;
+  }
+  return true;
+}
 
-const ManualQueueItemSchema = z
-  .object({
-    id: z.string().optional(),
-    threadId: z.string().optional(),
-    messageId: z.string().optional(),
-    sender: z.string().optional(),
-    from: z.string().optional(),
-    domain: z.string().optional(),
-    subject: z.string().optional(),
-    sampleSubject: z.string().optional(),
-    messageCount: z.number().int().nonnegative().optional(),
-    threadCount: z.number().int().nonnegative().optional(),
-    url: SafeUrlString.nullable().optional(),
-    unsubscribeUrl: SafeUrlString.nullable().optional(),
-    method: z.string().optional(),
-    failureReason: z.string().optional(),
-    reason: z.string().optional(),
-    status: z.enum(VALID_UNSUBSCRIBE_STATUSES).optional(),
-  })
-  .passthrough();
+function checkSafeNullableUrl(value, fieldPath) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') return `${fieldPath}: expected string`;
+  if (UNSAFE_URL_SCHEME_RE.test(value)) return `${fieldPath}: Unsafe URL scheme is not allowed`;
+  return null;
+}
 
-const TodoItemSchema = z
-  .object({
-    id: z.string().optional(),
-    threadId: z.string().optional(),
-    messageId: z.string().optional(),
-    title: z.string().optional(),
-    subject: z.string().optional(),
-    summary: z.string().optional(),
-    action: z.string().optional(),
-    sender: z.string().optional(),
-    from: z.string().optional(),
-    priority: z.string().optional(),
-    bucket: z.string().optional(),
-    due: z.string().optional(),
-    url: SafeUrlString.nullable().optional(),
-    threadUrl: SafeUrlString.nullable().optional(),
-    status: z.enum(VALID_TODO_STATUSES).optional(),
-  })
-  .passthrough();
+const OPEN_ALLOWED_KEYS = new Set(['tab']);
+function validateOpenInboxZero(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, OPEN_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (args.tab !== undefined && (typeof args.tab !== 'string' || !VALID_TABS.has(args.tab))) {
+    return { ok: false, error: 'Invalid arguments: tab: invalid enum value' };
+  }
+  return { ok: true, data: args };
+}
 
-const SyncRunSchema = z
-  .object({
-    autoUnsubscribed: z.array(z.record(z.string(), z.unknown())).optional(),
-    manualUnsubscribeQueue: z.array(ManualQueueItemSchema).optional(),
-    todos: z.array(TodoItemSchema).optional(),
-    archiveManifest: z.array(z.union([z.record(z.string(), z.unknown()), z.string()])).optional(),
-    stats: z.record(z.string(), z.unknown()).optional(),
-    lastSyncedAt: z.string().optional(),
-  })
-  .strict();
+function validateSaveProfile(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  if (args.version !== undefined && !Number.isInteger(args.version)) {
+    return { ok: false, error: 'Invalid arguments: version: expected integer' };
+  }
+  if (args.emailAddress !== undefined && typeof args.emailAddress !== 'string') {
+    return { ok: false, error: 'Invalid arguments: emailAddress: expected string' };
+  }
+  if (args.aggressiveness !== undefined && !VALID_AGGRESSIVENESS_SET.has(args.aggressiveness)) {
+    return { ok: false, error: 'Invalid arguments: aggressiveness: invalid enum value' };
+  }
+  for (const field of ['vipSenders', 'vipDomains', 'keepCategories', 'unsubscribeTargets', 'todoBuckets', 'whitelistDomains']) {
+    if (args[field] !== undefined && !isStringArray(args[field])) {
+      return { ok: false, error: `Invalid arguments: ${field}: expected string[]` };
+    }
+  }
+  if (args.archiveBehavior !== undefined && typeof args.archiveBehavior !== 'string') {
+    return { ok: false, error: 'Invalid arguments: archiveBehavior: expected string' };
+  }
+  if (args.completedAt !== undefined && args.completedAt !== null && typeof args.completedAt !== 'string') {
+    return { ok: false, error: 'Invalid arguments: completedAt: expected string or null' };
+  }
+  return { ok: true, data: args };
+}
 
-const UpdateUnsubscribeSchema = z
-  .object({
-    id: z.string().min(1),
-    status: z.enum(VALID_UNSUBSCRIBE_STATUSES),
-  })
-  .strict();
+function validateManualQueueItem(item, index) {
+  if (!isPlainObject(item)) return `manualUnsubscribeQueue.${index}: expected object`;
+  for (const field of ['id', 'threadId', 'messageId', 'sender', 'from', 'domain', 'subject', 'sampleSubject', 'method', 'failureReason', 'reason']) {
+    if (item[field] !== undefined && typeof item[field] !== 'string') {
+      return `manualUnsubscribeQueue.${index}.${field}: expected string`;
+    }
+  }
+  for (const field of ['messageCount', 'threadCount']) {
+    if (item[field] !== undefined && (!Number.isInteger(item[field]) || item[field] < 0)) {
+      return `manualUnsubscribeQueue.${index}.${field}: expected non-negative integer`;
+    }
+  }
+  const urlErr = checkSafeNullableUrl(item.url, `manualUnsubscribeQueue.${index}.url`);
+  if (urlErr) return urlErr;
+  const unsubUrlErr = checkSafeNullableUrl(item.unsubscribeUrl, `manualUnsubscribeQueue.${index}.unsubscribeUrl`);
+  if (unsubUrlErr) return unsubUrlErr;
+  if (item.status !== undefined && !VALID_UNSUBSCRIBE_STATUS_SET.has(item.status)) {
+    return `manualUnsubscribeQueue.${index}.status: invalid enum value`;
+  }
+  return null;
+}
 
-const ToggleTodoSchema = z
-  .object({
-    id: z.string().min(1),
-    status: z.enum(VALID_TODO_STATUSES),
-  })
-  .strict();
+function validateTodoItem(item, index) {
+  if (!isPlainObject(item)) return `todos.${index}: expected object`;
+  for (const field of ['id', 'threadId', 'messageId', 'title', 'subject', 'summary', 'action', 'sender', 'from', 'priority', 'bucket', 'due']) {
+    if (item[field] !== undefined && typeof item[field] !== 'string') {
+      return `todos.${index}.${field}: expected string`;
+    }
+  }
+  const urlErr = checkSafeNullableUrl(item.url, `todos.${index}.url`);
+  if (urlErr) return urlErr;
+  const threadUrlErr = checkSafeNullableUrl(item.threadUrl, `todos.${index}.threadUrl`);
+  if (threadUrlErr) return threadUrlErr;
+  if (item.status !== undefined && !VALID_TODO_STATUS_SET.has(item.status)) {
+    return `todos.${index}.status: invalid enum value`;
+  }
+  return null;
+}
 
-const ExportTodosSchema = z
-  .object({
-    outDir: z.string().min(1).optional(),
-  })
-  .strict();
+const SYNC_ALLOWED_KEYS = new Set([
+  'autoUnsubscribed',
+  'manualUnsubscribeQueue',
+  'todos',
+  'archiveManifest',
+  'stats',
+  'lastSyncedAt',
+]);
+function validateSyncRun(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, SYNC_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (args.autoUnsubscribed !== undefined) {
+    if (!Array.isArray(args.autoUnsubscribed)) {
+      return { ok: false, error: 'Invalid arguments: autoUnsubscribed: expected array' };
+    }
+    for (let i = 0; i < args.autoUnsubscribed.length; i += 1) {
+      if (!isPlainObject(args.autoUnsubscribed[i])) {
+        return { ok: false, error: `Invalid arguments: autoUnsubscribed.${i}: expected object` };
+      }
+    }
+  }
+  if (args.manualUnsubscribeQueue !== undefined) {
+    if (!Array.isArray(args.manualUnsubscribeQueue)) {
+      return { ok: false, error: 'Invalid arguments: manualUnsubscribeQueue: expected array' };
+    }
+    for (let i = 0; i < args.manualUnsubscribeQueue.length; i += 1) {
+      const err = validateManualQueueItem(args.manualUnsubscribeQueue[i], i);
+      if (err) return { ok: false, error: `Invalid arguments: ${err}` };
+    }
+  }
+  if (args.todos !== undefined) {
+    if (!Array.isArray(args.todos)) {
+      return { ok: false, error: 'Invalid arguments: todos: expected array' };
+    }
+    for (let i = 0; i < args.todos.length; i += 1) {
+      const err = validateTodoItem(args.todos[i], i);
+      if (err) return { ok: false, error: `Invalid arguments: ${err}` };
+    }
+  }
+  if (args.archiveManifest !== undefined) {
+    if (!Array.isArray(args.archiveManifest)) {
+      return { ok: false, error: 'Invalid arguments: archiveManifest: expected array' };
+    }
+    for (let i = 0; i < args.archiveManifest.length; i += 1) {
+      const entry = args.archiveManifest[i];
+      if (typeof entry !== 'string' && !isPlainObject(entry)) {
+        return { ok: false, error: `Invalid arguments: archiveManifest.${i}: expected string or object` };
+      }
+    }
+  }
+  if (args.stats !== undefined && !isPlainObject(args.stats)) {
+    return { ok: false, error: 'Invalid arguments: stats: expected object' };
+  }
+  if (args.lastSyncedAt !== undefined && typeof args.lastSyncedAt !== 'string') {
+    return { ok: false, error: 'Invalid arguments: lastSyncedAt: expected string' };
+  }
+  return { ok: true, data: args };
+}
+
+const UPDATE_UNSUB_ALLOWED_KEYS = new Set(['id', 'status']);
+function validateUpdateUnsubscribe(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, UPDATE_UNSUB_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (typeof args.id !== 'string' || args.id.length === 0) {
+    return { ok: false, error: 'Invalid arguments: id: expected non-empty string' };
+  }
+  if (!VALID_UNSUBSCRIBE_STATUS_SET.has(args.status)) {
+    return { ok: false, error: 'Invalid arguments: status: invalid enum value' };
+  }
+  return { ok: true, data: args };
+}
+
+const TOGGLE_TODO_ALLOWED_KEYS = new Set(['id', 'status', 'priority', 'bucket']);
+function validateToggleTodo(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, TOGGLE_TODO_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (typeof args.id !== 'string' || args.id.length === 0) {
+    return { ok: false, error: 'Invalid arguments: id: expected non-empty string' };
+  }
+  if (args.status !== undefined && !VALID_TODO_STATUS_SET.has(args.status)) {
+    return { ok: false, error: 'Invalid arguments: status: invalid enum value' };
+  }
+  if (args.priority !== undefined && !VALID_TODO_PRIORITY_SET.has(args.priority)) {
+    return { ok: false, error: 'Invalid arguments: priority: invalid enum value' };
+  }
+  if (args.bucket !== undefined && (typeof args.bucket !== 'string' || args.bucket.length === 0)) {
+    return { ok: false, error: 'Invalid arguments: bucket: expected non-empty string' };
+  }
+  if (args.status === undefined && args.priority === undefined && args.bucket === undefined) {
+    return { ok: false, error: 'Invalid arguments: At least one of status, priority, or bucket is required' };
+  }
+  return { ok: true, data: args };
+}
+
+const EXPORT_ALLOWED_KEYS = new Set(['outDir']);
+function validateExportTodos(args) {
+  if (!isPlainObject(args)) return { ok: false, error: 'Invalid arguments: input: expected object' };
+  const unknown = checkUnknownKeys(args, EXPORT_ALLOWED_KEYS);
+  if (unknown) return { ok: false, error: `Invalid arguments: ${unknown}` };
+  if (args.outDir !== undefined && (typeof args.outDir !== 'string' || args.outDir.length === 0)) {
+    return { ok: false, error: 'Invalid arguments: outDir: expected non-empty string' };
+  }
+  return { ok: true, data: args };
+}
 
 const TOOL_DEFINITIONS = [
   {
@@ -236,15 +352,17 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'inbox_zero_toggle_todo',
-    title: 'Toggle To-Do Status',
-    description: 'Update a To-Do item status (open, done, or snoozed) and persist immediately.',
+    title: 'Update To-Do Item',
+    description: 'Update a To-Do item status (open, done, or snoozed) and/or priority (P0, P1, P2) and persist immediately.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
         status: { type: 'string', enum: VALID_TODO_STATUSES },
+        priority: { type: 'string', enum: VALID_TODO_PRIORITIES },
+        bucket: { type: 'string' },
       },
-      required: ['id', 'status'],
+      required: ['id'],
       additionalProperties: false,
     },
     _meta: {
@@ -354,13 +472,8 @@ function toolError(message) {
   };
 }
 
-function parseWithSchema(schema, args) {
-  const parsed = schema.safeParse(args ?? {});
-  if (!parsed.success) {
-    const details = parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
-    return { ok: false, error: `Invalid arguments: ${details}` };
-  }
-  return { ok: true, data: parsed.data };
+function parseWithSchema(validator, args) {
+  return validator(args ?? {});
 }
 
 /**
@@ -370,7 +483,7 @@ export function createMcpServer(store) {
   async function handleToolCall(name, rawArgs) {
     switch (name) {
       case 'open_inbox_zero': {
-        const parsed = parseWithSchema(OpenInboxZeroSchema, rawArgs);
+        const parsed = parseWithSchema(validateOpenInboxZero, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         const { profile, state } = await store.getSnapshot();
         const tab = chooseDefaultTab(parsed.data.tab, profile, state);
@@ -395,7 +508,7 @@ export function createMcpServer(store) {
       }
 
       case 'inbox_zero_save_profile': {
-        const parsed = parseWithSchema(SaveProfileSchema, rawArgs);
+        const parsed = parseWithSchema(validateSaveProfile, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         const { profile, state } = await store.saveProfile(parsed.data);
         return toolResult(
@@ -405,7 +518,7 @@ export function createMcpServer(store) {
       }
 
       case 'inbox_zero_sync_run': {
-        const parsed = parseWithSchema(SyncRunSchema, rawArgs);
+        const parsed = parseWithSchema(validateSyncRun, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         const { profile, state } = await store.syncRun(parsed.data);
         const summary = [
@@ -418,7 +531,7 @@ export function createMcpServer(store) {
       }
 
       case 'inbox_zero_update_unsubscribe': {
-        const parsed = parseWithSchema(UpdateUnsubscribeSchema, rawArgs);
+        const parsed = parseWithSchema(validateUpdateUnsubscribe, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         try {
           const { item, profile, state } = await store.updateUnsubscribe(parsed.data);
@@ -434,11 +547,14 @@ export function createMcpServer(store) {
       }
 
       case 'inbox_zero_toggle_todo': {
-        const parsed = parseWithSchema(ToggleTodoSchema, rawArgs);
+        const parsed = parseWithSchema(validateToggleTodo, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         try {
           const { item, profile, state } = await store.toggleTodo(parsed.data);
-          return toolResult(`Updated To-Do "${item.id}" to "${item.status}".`, {
+          const changes = [];
+          if (parsed.data.status) changes.push(`status="${item.status}"`);
+          if (parsed.data.priority) changes.push(`priority="${item.priority}"`);
+          return toolResult(`Updated To-Do "${item.id}" (${changes.join(', ') || item.status}).`, {
             item,
             profile,
             state,
@@ -450,7 +566,7 @@ export function createMcpServer(store) {
       }
 
       case 'inbox_zero_export_todos': {
-        const parsed = parseWithSchema(ExportTodosSchema, rawArgs);
+        const parsed = parseWithSchema(validateExportTodos, rawArgs);
         if (!parsed.ok) return toolError(parsed.error);
         const { profile, state } = await store.getSnapshot();
         const outDir = parsed.data.outDir ? path.resolve(parsed.data.outDir) : store.exportsDir;
