@@ -5,6 +5,13 @@ import path from 'node:path';
 export const VALID_AGGRESSIVENESS = ['ruthless', 'balanced', 'review_first'];
 export const VALID_UNSUBSCRIBE_STATUSES = ['pending', 'done', 'whitelisted', 'block_requested'];
 export const VALID_TODO_STATUSES = ['open', 'done', 'snoozed'];
+export const VALID_TODO_PRIORITIES = ['P0', 'P1', 'P2'];
+
+const PRIORITY_TO_BUCKET = {
+  P0: 'P0 Today',
+  P1: 'P1 This Week',
+  P2: 'P2 Waiting',
+};
 
 export function createDefaultProfile() {
   return {
@@ -388,7 +395,7 @@ export function createStore(dataDir) {
     });
   }
 
-  async function toggleTodo({ id, status }) {
+  async function toggleTodo({ id, status, priority, bucket }) {
     return serialize(async () => {
       const [profile, state] = await Promise.all([readProfile(), readState()]);
       const idx = state.todos.findIndex((entry) => entry && entry.id === id);
@@ -399,9 +406,17 @@ export function createStore(dataDir) {
       }
 
       const updatedAt = new Date().toISOString();
+      const current = state.todos[idx];
+      const nextPriority = priority || current.priority;
+      const nextBucket =
+        bucket || (priority && PRIORITY_TO_BUCKET[priority] ? PRIORITY_TO_BUCKET[priority] : current.bucket);
+      const nextStatus = status || current.status || 'open';
+
       const updatedItem = {
-        ...state.todos[idx],
-        status,
+        ...current,
+        status: nextStatus,
+        ...(nextPriority ? { priority: nextPriority } : {}),
+        ...(nextBucket ? { bucket: nextBucket } : {}),
         updatedAt,
       };
       state.todos[idx] = updatedItem;
@@ -411,7 +426,8 @@ export function createStore(dataDir) {
       await appendLedger({
         type: 'toggle_todo',
         id,
-        status,
+        status: nextStatus,
+        ...(priority ? { priority: nextPriority } : {}),
       });
 
       return { item: updatedItem, profile, state };
