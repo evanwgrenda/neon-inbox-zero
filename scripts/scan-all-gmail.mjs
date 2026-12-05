@@ -220,10 +220,42 @@ function buildManualReasonForItem(item, aggressiveness = 'ruthless') {
   }
 }
 
+function normalizeProfileAggressiveness(profile = {}) {
+  const rawAgg = String(profile?.aggressiveness || 'ruthless').trim().toLowerCase();
+  if (rawAgg === 'balanced' || rawAgg === 'review_first' || rawAgg === 'review') {
+    return rawAgg === 'review' ? 'review_first' : rawAgg;
+  }
+  return 'ruthless';
+}
+
+function gateDecisionItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const hasConfidence =
+    typeof item.decisionConfidence === 'number' && Number.isFinite(item.decisionConfidence);
+  const isAiDecision = item.decisionSource === 'gemini-decision-1' || hasConfidence;
+  const hasHighConfidence = hasConfidence && item.decisionConfidence >= 0.85;
+
+  if (
+    isAiDecision &&
+    !hasHighConfidence &&
+    (item.category === 'sales_promo' || item.category === 'cold_sales')
+  ) {
+    return {
+      ...item,
+      category: 'needs_review',
+      unsubscribeMethod: 'never',
+      canAutoUnsubscribe: false,
+      reason: item.reason || 'Calibrated confidence < 0.85 — held in needs_review',
+    };
+  }
+  return item;
+}
+
 function rebuildClassifiedFromEnriched(classified, enrichedItems, profile = {}) {
+  const gatedItems = enrichedItems.map(gateDecisionItem);
   const safeSenderBlocklist = new Set();
-  for (let i = 0; i < enrichedItems.length; i += 1) {
-    const item = enrichedItems[i];
+  for (let i = 0; i < gatedItems.length; i += 1) {
+    const item = gatedItems[i];
     if (item?.senderEmail && (item.protected || item.category === 'actionable_todo')) {
       safeSenderBlocklist.add(item.senderEmail);
     }
@@ -243,10 +275,10 @@ function rebuildClassifiedFromEnriched(classified, enrichedItems, profile = {}) 
     actionable_todo: 0,
     needs_review: 0,
   };
-  const aggressiveness = String(profile?.aggressiveness || 'ruthless').toLowerCase();
+  const aggressiveness = normalizeProfileAggressiveness(profile);
 
-  for (let i = 0; i < enrichedItems.length; i += 1) {
-    const item = enrichedItems[i];
+  for (let i = 0; i < gatedItems.length; i += 1) {
+    const item = gatedItems[i];
     if (!item || typeof item !== 'object') continue;
     if (item.senderEmail) uniqueSenders.add(item.senderEmail);
     if (Object.hasOwn(byCategory, item.category)) {
@@ -283,8 +315,20 @@ function rebuildClassifiedFromEnriched(classified, enrichedItems, profile = {}) 
     const senderKey = item.senderEmail || `msg_${item.id || i}`;
     const preferredHttps = item.headersParsed?.preferredHttpsUrl || null;
     const preferredMailto = item.headersParsed?.preferredMailtoUrl || null;
+    const hasConfidence =
+      typeof item.decisionConfidence === 'number' && Number.isFinite(item.decisionConfidence);
+    const isAiDecision = item.decisionSource === 'gemini-decision-1' || hasConfidence;
+    const hasHighConfidence = hasConfidence && item.decisionConfidence >= 0.85;
 
-    if (item.canAutoUnsubscribe && preferredHttps) {
+    const canAuto =
+      Boolean(item.canAutoUnsubscribe) &&
+      !item.protected &&
+      item.unsubscribeMethod === 'rfc8058' &&
+      aggressiveness !== 'review_first' &&
+      Boolean(preferredHttps) &&
+      (!isAiDecision || hasHighConfidence);
+
+    if (canAuto) {
       const prev = manualMap.get(senderKey);
       if (prev) {
         const tSet = manualThreadSets.get(senderKey) || new Set(prev.threadIds);
@@ -430,13 +474,13 @@ function rebuildClassifiedFromEnriched(classified, enrichedItems, profile = {}) 
 
   return {
     ...classified,
-    classified: enrichedItems,
+    classified: gatedItems,
     autoCandidates,
     manualCandidates,
     todos,
     protectedItems,
     stats: {
-      totalMessages: enrichedItems.length,
+      totalMessages: gatedItems.length,
       uniqueSenders: uniqueSenders.size,
       byCategory,
       autoCandidateSenders: autoCandidates.length,

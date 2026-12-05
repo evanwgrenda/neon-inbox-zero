@@ -466,4 +466,72 @@ describe('scan-all-gmail CLI flags and Decisions API integration', () => {
     assert.equal(todoGroup.senders[0].decisionConfidence, 0.91);
     assert.equal(todoGroup.senders[0].decisionSource, 'gemini-decision-1');
   });
+
+  it('blocks low-confidence (<0.85) AI promotions and review_first profiles from autoCandidates', async () => {
+    const sampleMsgs = [
+      {
+        id: 'm_low_conf',
+        threadId: 't_low_conf',
+        from: 'Maybe Promo <news@uncertain.example>',
+        subject: 'Weekly roundup and sponsors',
+        date: '2026-12-04T11:00:00Z',
+        labels: ['INBOX'],
+        headers: {
+          'List-Unsubscribe': '<https://uncertain.example/unsub>',
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+        snippet: 'Checking in with community notes.',
+      },
+    ];
+    const classified = classifyInbox(sampleMsgs, {});
+
+    const lowConfResult = await enrichClassifiedWithDecisions(classified, {}, {
+      useDecisions: true,
+      decisionsLoader: async () => ({
+        classifyWithDecisions: async (items) => ({
+          enabled: true,
+          evaluatedCount: 1,
+          enrichedItems: items.map((item) => ({
+            ...item,
+            category: 'sales_promo',
+            unsubscribeMethod: 'rfc8058',
+            canAutoUnsubscribe: true,
+            decisionConfidence: 0.7,
+            decisionSource: 'gemini-decision-1',
+          })),
+        }),
+      }),
+    });
+
+    assert.equal(lowConfResult.classified.autoCandidates.length, 0);
+    assert.equal(lowConfResult.classified.manualCandidates.length, 0);
+    assert.equal(lowConfResult.classified.classified[0].category, 'needs_review');
+    assert.equal(lowConfResult.classified.classified[0].canAutoUnsubscribe, false);
+
+    // High confidence under review_first ("review" alias) must route to manualCandidates, never autoCandidates
+    const reviewFirstResult = await enrichClassifiedWithDecisions(
+      classified,
+      { aggressiveness: 'review' },
+      {
+        useDecisions: true,
+        decisionsLoader: async () => ({
+          classifyWithDecisions: async (items) => ({
+            enabled: true,
+            evaluatedCount: 1,
+            enrichedItems: items.map((item) => ({
+              ...item,
+              category: 'sales_promo',
+              unsubscribeMethod: 'rfc8058',
+              canAutoUnsubscribe: true,
+              decisionConfidence: 0.96,
+              decisionSource: 'gemini-decision-1',
+            })),
+          }),
+        }),
+      },
+    );
+
+    assert.equal(reviewFirstResult.classified.autoCandidates.length, 0);
+    assert.equal(reviewFirstResult.classified.manualCandidates.length, 1);
+  });
 });
