@@ -51,41 +51,90 @@ function extractDomain(value) {
   }
 }
 
-function matchesDomainList(domain, list) {
-  if (!domain || !Array.isArray(list)) return false;
-  const norm = domain.toLowerCase();
-  return list.some((entry) => {
-    const target = String(entry ?? '').trim().toLowerCase().replace(/^@/, '');
-    return target && (norm === target || norm.endsWith(`.${target}`));
-  });
+function normalizeGuardProfile(profile = {}) {
+  const safe = profile && typeof profile === 'object' ? profile : {};
+  const vipSenders = new Set();
+  if (Array.isArray(safe.vipSenders)) {
+    for (let i = 0; i < safe.vipSenders.length; i += 1) {
+      const v = String(safe.vipSenders[i] ?? '').trim().toLowerCase();
+      if (v) vipSenders.add(v);
+    }
+  }
+  const vipDomains = [];
+  if (Array.isArray(safe.vipDomains)) {
+    for (let i = 0; i < safe.vipDomains.length; i += 1) {
+      const v = String(safe.vipDomains[i] ?? '').trim().toLowerCase().replace(/^@/, '');
+      if (v) vipDomains.push(v);
+    }
+  }
+  const whitelistDomains = [];
+  if (Array.isArray(safe.whitelistDomains)) {
+    for (let i = 0; i < safe.whitelistDomains.length; i += 1) {
+      const v = String(safe.whitelistDomains[i] ?? '').trim().toLowerCase().replace(/^@/, '');
+      if (v) whitelistDomains.push(v);
+    }
+  }
+  const keepCategories = new Set();
+  if (Array.isArray(safe.keepCategories)) {
+    for (let i = 0; i < safe.keepCategories.length; i += 1) {
+      const v = String(safe.keepCategories[i] ?? '').trim().toLowerCase();
+      if (v) keepCategories.add(v);
+    }
+  }
+  return { vipSenders, vipDomains, whitelistDomains, keepCategories };
 }
 
-function isProtectedItem(item, profile = {}) {
+function domainMatchesNormalized(domain, list) {
+  if (!domain || list.length === 0) return false;
+  for (let i = 0; i < list.length; i += 1) {
+    const target = list[i];
+    if (domain === target || domain.endsWith(`.${target}`)) return true;
+  }
+  return false;
+}
+
+function isProtectedItemNormalized(item, guards) {
   if (!item || typeof item !== 'object') return false;
-  const category = String(item.category || '').toLowerCase();
-  const method = String(item.method || item.unsubscribeMethod || item.unsubscribe?.method || '').toLowerCase();
+  if (item.protected === true) return true;
+  const rawCat = item.category;
+  const category = typeof rawCat === 'string' ? rawCat.toLowerCase() : '';
+  const rawMethod = item.method || item.unsubscribeMethod || item.unsubscribe?.method || '';
+  const method = typeof rawMethod === 'string' ? rawMethod.toLowerCase() : '';
   if (PROTECTED_CATEGORIES.has(category) || PROTECTED_METHODS.has(method)) {
     return true;
   }
 
-  const email = extractEmailAddress(item.sender || item.from || item.email || item.senderEmail);
-  const domain = (item.domain ? String(item.domain).toLowerCase() : '') || extractDomain(email);
+  const rawEmail = item.senderEmail || item.email;
+  const email =
+    typeof rawEmail === 'string' && rawEmail.includes('@')
+      ? rawEmail.trim().toLowerCase()
+      : extractEmailAddress(item.sender || item.from || rawEmail);
+  const rawDomain = item.domain || item.senderDomain;
+  const domain =
+    typeof rawDomain === 'string' && rawDomain
+      ? rawDomain.toLowerCase()
+      : email
+        ? email.slice(email.indexOf('@') + 1)
+        : '';
 
-  if (Array.isArray(profile.vipSenders)) {
-    const vipSet = new Set(profile.vipSenders.map((s) => String(s ?? '').trim().toLowerCase()).filter(Boolean));
-    if (email && vipSet.has(email)) return true;
-  }
-  if (matchesDomainList(domain, profile.vipDomains) || matchesDomainList(domain, profile.whitelistDomains)) {
+  if (email && guards.vipSenders.size > 0 && guards.vipSenders.has(email)) return true;
+  if (domainMatchesNormalized(domain, guards.vipDomains) || domainMatchesNormalized(domain, guards.whitelistDomains)) {
     return true;
   }
 
-  if (Array.isArray(profile.keepCategories) && item.keepCategory) {
-    const keepSet = new Set(profile.keepCategories.map((c) => String(c ?? '').trim().toLowerCase()));
-    if (keepSet.has(String(item.keepCategory).toLowerCase())) return true;
+  if (item.keepCategory && guards.keepCategories.size > 0) {
+    if (guards.keepCategories.has(String(item.keepCategory).toLowerCase())) return true;
   }
 
   return false;
 }
+
+function isProtectedItem(item, profile = {}) {
+  return isProtectedItemNormalized(item, normalizeGuardProfile(profile));
+}
+
+const SAFE_URL_CACHE = new Map();
+const MAX_SAFE_URL_CACHE = 4096;
 
 /**
  * Validates an unsubscribe target URL.
@@ -95,41 +144,54 @@ function isProtectedItem(item, profile = {}) {
  * @returns {{ valid: boolean, url: string | null, protocol: string | null, isLoopback?: boolean, reason?: string }}
  */
 export function parseSafeUnsubscribeUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+  if (typeof rawUrl !== 'string') {
     return { valid: false, url: null, protocol: null, reason: 'Missing unsubscribe URL' };
   }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, url: null, protocol: null, reason: 'Missing unsubscribe URL' };
+  }
+  const cached = SAFE_URL_CACHE.get(trimmed);
+  if (cached !== undefined) return cached;
+
+  let res;
   let parsed;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(trimmed);
   } catch {
-    return { valid: false, url: null, protocol: null, reason: 'Malformed unsubscribe URL' };
+    res = { valid: false, url: null, protocol: null, reason: 'Malformed unsubscribe URL' };
+    if (SAFE_URL_CACHE.size < MAX_SAFE_URL_CACHE) SAFE_URL_CACHE.set(trimmed, res);
+    return res;
   }
 
   if (parsed.protocol === 'https:') {
-    return { valid: true, url: parsed.href, protocol: 'https:', isLoopback: false };
-  }
-  if (parsed.protocol === 'http:') {
+    res = { valid: true, url: parsed.href, protocol: 'https:', isLoopback: false };
+  } else if (parsed.protocol === 'http:') {
     const host = parsed.hostname.toLowerCase();
     if (host === '127.0.0.1' || host === 'localhost' || host === '[::1]') {
-      return { valid: true, url: parsed.href, protocol: 'http:', isLoopback: true };
+      res = { valid: true, url: parsed.href, protocol: 'http:', isLoopback: true };
+    } else {
+      res = {
+        valid: false,
+        url: null,
+        protocol: 'http:',
+        reason: 'Insecure http:// unsubscribe URL rejected (HTTPS required)',
+      };
     }
-    return {
+  } else if (parsed.protocol === 'mailto:') {
+    res = { valid: true, url: parsed.href, protocol: 'mailto:', isLoopback: false };
+  } else {
+    res = {
       valid: false,
       url: null,
-      protocol: 'http:',
-      reason: 'Insecure http:// unsubscribe URL rejected (HTTPS required)',
+      protocol: parsed.protocol,
+      reason: `Unsafe URL scheme "${parsed.protocol}" rejected`,
     };
   }
-  if (parsed.protocol === 'mailto:') {
-    return { valid: true, url: parsed.href, protocol: 'mailto:', isLoopback: false };
-  }
 
-  return {
-    valid: false,
-    url: null,
-    protocol: parsed.protocol,
-    reason: `Unsafe URL scheme "${parsed.protocol}" rejected`,
-  };
+  if (SAFE_URL_CACHE.size >= MAX_SAFE_URL_CACHE) SAFE_URL_CACHE.clear();
+  SAFE_URL_CACHE.set(trimmed, res);
+  return res;
 }
 
 function pickRawUrlForItem(item, preferredProtocol = 'any') {
@@ -221,20 +283,23 @@ function toManualQueueEntry(base, unsubscribeUrl, failureReason, status = 'pendi
 
 function normalizeTodoItem(todo, idx) {
   const item = todo && typeof todo === 'object' ? todo : {};
-  const safeUrl = parseSafeUnsubscribeUrl(item.threadUrl || item.url);
+  const rawUrl = item.threadUrl || item.url;
+  const safeUrl = rawUrl ? parseSafeUnsubscribeUrl(rawUrl) : null;
+  const rawStatus = typeof item.status === 'string' ? item.status.toLowerCase() : '';
+  const status = rawStatus === 'done' || rawStatus === 'snoozed' ? rawStatus : 'open';
+  const from = typeof item.from === 'string' ? item.from : typeof item.sender === 'string' ? item.sender : String(item.from || item.sender || '');
+  const domain = typeof item.domain === 'string' && item.domain ? item.domain : extractDomain(from);
   return {
-    id: String(item.id || item.threadId || `todo_${idx + 1}`),
+    id: item.id ? String(item.id) : item.threadId ? String(item.threadId) : `todo_${idx + 1}`,
     threadId: item.threadId ? String(item.threadId) : undefined,
-    subject: String(item.subject || item.title || 'Action required'),
-    from: String(item.from || item.sender || ''),
-    domain: String(item.domain || extractDomain(item.from || item.sender)),
-    priority: String(item.priority || 'P2'),
+    subject: typeof item.subject === 'string' && item.subject ? item.subject : String(item.title || 'Action required'),
+    from,
+    domain,
+    priority: typeof item.priority === 'string' && item.priority ? item.priority : 'P2',
     action: String(item.action || item.nextAction || item.snippet || ''),
-    status: ['open', 'done', 'snoozed'].includes(String(item.status || '').toLowerCase())
-      ? String(item.status).toLowerCase()
-      : 'open',
+    status,
     date: item.date ? String(item.date) : undefined,
-    threadUrl: safeUrl.valid && (safeUrl.protocol === 'https:' || safeUrl.isLoopback) ? safeUrl.url : undefined,
+    threadUrl: safeUrl && safeUrl.valid && (safeUrl.protocol === 'https:' || safeUrl.isLoopback) ? safeUrl.url : undefined,
   };
 }
 
@@ -280,15 +345,17 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
     }
   }
 
+  const guards = normalizeGuardProfile(safeProfile);
   const autoUnsubscribe = [];
   const manualMap = new Map();
   let protectedSkipped = 0;
 
-  rawAuto.forEach((raw, idx) => {
-    if (!raw || typeof raw !== 'object') return;
-    if (isProtectedItem(raw, safeProfile)) {
+  for (let idx = 0; idx < rawAuto.length; idx += 1) {
+    const raw = rawAuto[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    if (isProtectedItemNormalized(raw, guards)) {
       protectedSkipped += 1;
-      return;
+      continue;
     }
 
     const base = normalizeCandidateBase(raw, idx, 'auto');
@@ -301,7 +368,7 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
         base.id,
         toManualQueueEntry(base, safeClickUrl, 'Review-first policy requires manual approval')
       );
-      return;
+      continue;
     }
 
     const isNewsletter =
@@ -313,12 +380,12 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
         base.id,
         toManualQueueEntry(base, safeClickUrl, 'Balanced policy holds newsletters for manual approval')
       );
-      return;
+      continue;
     }
 
     if (base.method !== 'rfc8058') {
       manualMap.set(base.id, toManualQueueEntry(base, safeClickUrl, defaultFailureReason(base.method, urlCheck)));
-      return;
+      continue;
     }
 
     if (!urlCheck.valid || (urlCheck.protocol !== 'https:' && !urlCheck.isLoopback)) {
@@ -326,7 +393,7 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
         base.id,
         toManualQueueEntry(base, null, urlCheck.reason || 'Missing valid HTTPS List-Unsubscribe URL')
       );
-      return;
+      continue;
     }
 
     autoUnsubscribe.push({
@@ -340,25 +407,25 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
       category: base.category,
       sampleSubject: base.sampleSubject,
     });
-  });
+  }
 
-  rawManual.forEach((raw, idx) => {
-    if (!raw || typeof raw !== 'object') return;
-    if (isProtectedItem(raw, safeProfile)) {
+  for (let idx = 0; idx < rawManual.length; idx += 1) {
+    const raw = rawManual[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    if (isProtectedItemNormalized(raw, guards)) {
       protectedSkipped += 1;
-      return;
+      continue;
     }
 
     const base = normalizeCandidateBase(raw, idx, 'manual');
+    if (manualMap.has(base.id)) continue;
+
     const rawUrl = pickRawUrlForItem(raw, base.method === 'mailto' ? 'mailto' : 'any');
     const urlCheck = parseSafeUnsubscribeUrl(rawUrl);
     const safeUrl = urlCheck.valid ? urlCheck.url : null;
     const reason = raw.failureReason || raw.reason || defaultFailureReason(base.method, urlCheck);
-
-    if (!manualMap.has(base.id)) {
-      manualMap.set(base.id, toManualQueueEntry(base, safeUrl, reason, raw.status || 'pending'));
-    }
-  });
+    manualMap.set(base.id, toManualQueueEntry(base, safeUrl, reason, raw.status || 'pending'));
+  }
 
   const manualUnsubscribeQueue = Array.from(manualMap.values());
   const todos = rawTodos.map(normalizeTodoItem);
@@ -369,12 +436,15 @@ export function buildDryRunManifest(classifiedResult = {}, profile = {}) {
       archiveIds = [...new Set(result.archiveIds.map(String).filter(Boolean))];
     } else {
       const idSet = new Set();
-      for (const item of autoUnsubscribe) {
-        for (const mid of item.messageIds) idSet.add(mid);
+      for (let i = 0; i < autoUnsubscribe.length; i += 1) {
+        const mids = autoUnsubscribe[i].messageIds;
+        for (let j = 0; j < mids.length; j += 1) idSet.add(mids[j]);
       }
       if (Array.isArray(result.classified)) {
-        for (const msg of result.classified) {
-          if (msg && msg.category === 'fyi_automated' && !isProtectedItem(msg, safeProfile) && msg.id) {
+        const classifiedList = result.classified;
+        for (let i = 0; i < classifiedList.length; i += 1) {
+          const msg = classifiedList[i];
+          if (msg && msg.category === 'fyi_automated' && !msg.protected && !isProtectedItemNormalized(msg, guards) && msg.id) {
             idSet.add(String(msg.id));
           }
         }
