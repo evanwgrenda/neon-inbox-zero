@@ -17,5 +17,8 @@
     "@modelcontextprotocol/ext-apps": "latest",
     "esbuild": "^0.25.0",
     "zod": "^4.2.0"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0"
   }
 }
