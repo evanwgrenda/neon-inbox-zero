@@ -737,6 +737,12 @@ function renderAutoUnsubDeck(): void {
     row.appendChild(right);
     elAutoUnsubList.appendChild(row);
   }
+  if (queue.length > 80) {
+    const more = document.createElement('div');
+    more.className = 'progress-sub';
+    more.textContent = `Showing top 80 of ${queue.length} senders (all ${selectedCount} selected will run).`;
+    elAutoUnsubList.appendChild(more);
+  }
 }
 
 function renderManualUnsubscribes(): void {
@@ -880,9 +886,23 @@ function buildUnsubCard(item: ManualUnsubscribeItem): HTMLElement {
   const actions = document.createElement('div');
   actions.className = 'card-actions';
 
+  // Primary fastest-model AGY action: let AGY unsubscribe automatically
+  if (model.canSendMessage && (safeUrl || safeMailto || item.domain)) {
+    const btnAgy = document.createElement('button');
+    btnAgy.type = 'button';
+    btnAgy.className = 'btn-action open-link';
+    btnAgy.textContent = 'AGY Unsub ⚡';
+    btnAgy.disabled = busy;
+    btnAgy.title = 'Have AGY unsubscribe for you using the fastest model possible';
+    btnAgy.addEventListener('click', () => {
+      void handleAgyUnsubscribeItem(item, safeUrl, safeMailto);
+    });
+    actions.appendChild(btnAgy);
+  }
+
   const btnOpen = document.createElement('button');
   btnOpen.type = 'button';
-  btnOpen.className = 'btn-action open-link';
+  btnOpen.className = 'btn-action';
   btnOpen.textContent = 'Open Link ↗';
   btnOpen.disabled = busy || !safeUrl;
   if (!safeUrl) {
@@ -1649,11 +1669,18 @@ function renderGroups(): void {
       if (unsubUrl && s.unsubscribeMethod !== 'protected_keep' && s.unsubscribeMethod !== 'vip_protected') {
         const btnUnsub = document.createElement('button');
         btnUnsub.type = 'button';
-        btnUnsub.className = 'btn-action keep';
-        btnUnsub.textContent = 'Unsub ↗';
-        btnUnsub.disabled = !model.canOpenLinks;
+        btnUnsub.className = 'btn-action open-link';
+        btnUnsub.textContent = model.canSendMessage ? 'Unsub ⚡' : 'Unsub ↗';
+        btnUnsub.title = model.canSendMessage
+          ? 'Have AGY unsubscribe from this sender using the fastest model'
+          : 'Open unsubscribe link';
+        btnUnsub.disabled = !model.canSendMessage && !model.canOpenLinks;
         btnUnsub.addEventListener('click', () => {
-          void handleOpenGmailThread(unsubUrl);
+          if (model.canSendMessage) {
+            void handleAgyUnsubscribeSender(s, unsubUrl);
+          } else {
+            void handleOpenGmailThread(unsubUrl);
+          }
         });
         rowActions.appendChild(btnUnsub);
       }
@@ -2098,13 +2125,62 @@ async function handleChromeAssistUnsub(item: ManualUnsubscribeItem, webUrl: stri
       content: [
         {
           type: 'text',
-          text: `Use antigravity-chrome (my live Chrome browser) to open ${webUrl} for "${senderLabel}" and click the standard Unsubscribe/Confirm button. If any CAPTCHA, bot check, or login wall appears, STOP immediately and hand off to me (never bypass CAPTCHAs). Once confirmed, mark "${item.id}" done via inbox_zero_update_unsubscribe.`,
+          text: `Unsubscribe from "${senderLabel}" at ${webUrl} using the fastest model possible (use the browser subagent with Model "flash" or antigravity-chrome). Click the Unsubscribe/Confirm button; if any CAPTCHA, bot check, or login wall appears, STOP immediately and hand off to me. Once done, update state.json via inbox_zero_sync_run to mark "${item.id}" done.`,
         },
       ],
     });
-    if (!res?.isError) showToast(`Chrome Assist launched for ${senderLabel}`);
+    if (!res?.isError) showToast(`AGY fast unsubscribe launched for ${senderLabel}`);
   } catch (err) {
     showBanner(`Could not start Chrome Assist: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handleAgyUnsubscribeItem(
+  item: ManualUnsubscribeItem,
+  webUrl: string | null,
+  mailtoUrl: string | null,
+): Promise<void> {
+  if (!model.canSendMessage) return;
+  const senderLabel = item.sender || item.domain || item.id;
+  const targetParts = [
+    webUrl ? `URL: ${webUrl}` : '',
+    mailtoUrl ? `mailto: ${mailtoUrl}` : '',
+    item.domain ? `domain: ${item.domain}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Unsubscribe me from "${senderLabel}" (${targetParts}) as fast as possible using the fastest model (Model "flash_lite" for RFC 8058 POST / mailto, or "flash" browser subagent if a web confirmation click is needed). Stop and hand off immediately if a CAPTCHA or login wall appears. Once unsubscribed, mark "${item.id}" done in state.json via inbox_zero_sync_run.`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`AGY unsubscribing from ${senderLabel}…`);
+  } catch (err) {
+    showBanner(`Could not request AGY unsubscribe: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+async function handleAgyUnsubscribeSender(s: EmailGroupSender, unsubUrl: string): Promise<void> {
+  if (!model.canSendMessage) return;
+  const senderLabel = s.sender || s.senderEmail || s.domain || 'sender';
+  try {
+    const res = await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Unsubscribe me from "${senderLabel}" (${s.senderEmail || s.domain || ''}) at ${unsubUrl} (method: ${s.unsubscribeMethod || 'unknown'}) using the fastest model possible ("flash_lite" for RFC 8058 POST / mailto, or "flash" browser subagent if a web click is needed). Stop and hand off if a CAPTCHA or login wall appears.`,
+        },
+      ],
+    });
+    if (!res?.isError) showToast(`AGY unsubscribing from ${senderLabel}…`);
+  } catch (err) {
+    showBanner(`Could not request AGY unsubscribe: ${err instanceof Error ? err.message : String(err)}`, true);
   }
 }
 

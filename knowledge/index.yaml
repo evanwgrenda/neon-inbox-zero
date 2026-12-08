@@ -1,0 +1,23 @@
+# Progressive Context Disclosure Index — Neon Inbox Zero
+# Agents: ALWAYS read THIS file first, then open ONLY the .md files needed for your task.
+
+version: 1
+project: "neon-inbox-zero"
+title: "Neon Inbox Zero — Antigravity MCP App Plugin"
+summary: "Full-screen & side-pane Antigravity MCP App that scans 10,000+ emails with calibrated gemini-decision-1 enrichment, bulk unsubscribes safely, and distills a prioritized To-Do list."
+updated: "2026-12-07"
+
+categories:
+  architecture:
+    description: "MCP App UI, stdio server, calibrated Decisions API classifier, and bulk group engine."
+    files:
+      - path: architecture/overview.md
+        summary: "End-to-end architecture across ui/, server/mcp-server.mjs, src/, and scripts/scan-all-gmail.mjs."
+      - path: ../spec/SPEC.md
+        summary: "Core product specification, profile schema, and safety gates."
+
+  operations:
+    description: "Build, test, scanner commands, and verification gates."
+    files:
+      - path: operations/runbook.md
+        summary: "Exact commands to build UI, run tests, scan Gmail, and validate the plugin."

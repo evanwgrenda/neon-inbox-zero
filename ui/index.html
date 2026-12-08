@@ -344,11 +344,11 @@
         <section id="panel-unsubscribes" class="tab-panel" role="tabpanel" aria-labelledby="tab-unsubscribes" hidden>
           <div id="auto-unsub-deck" class="progress-card auto-deck" hidden>
             <div class="progress-top">
-              <span class="progress-title">One-Click Auto-Unsubscribe</span>
+              <span class="progress-title">Step 1 · Auto-Unsubscribe</span>
               <span id="auto-deck-count" class="progress-stat">0 ready</span>
             </div>
             <p class="progress-sub">
-              Runs RFC 8058 POST directly from this pane. Any blocked/CAPTCHA/form sender moves automatically to the multi-tool fallback queue below.
+              Uncheck anything you want to keep, then click <strong>Unsubscribe Selected</strong>. Senders that require a web form or CAPTCHA move to Step 2 below.
             </p>
             <div class="auto-deck-toolbar">
               <button id="btn-auto-select-all" class="btn-action" type="button">Select All</button>
@@ -362,9 +362,12 @@
 
           <div class="progress-card">
             <div class="progress-top">
-              <span class="progress-title">Manual Unsubscribes</span>
+              <span class="progress-title">Step 2 · Manual Unsubscribes</span>
               <span id="unsub-progress-label" class="progress-stat">0 of 0 cleared</span>
             </div>
+            <p class="progress-sub">
+              Click <strong>Open Link ↗</strong> to unsubscribe on their page, then <strong>Done ✓</strong>. Use <strong>Keep</strong> to whitelist or <strong>Block</strong> if there’s no link.
+            </p>
             <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="unsub-progressbar">
               <div id="unsub-progress-fill" class="progress-fill" style="width: 0%"></div>
             </div>
